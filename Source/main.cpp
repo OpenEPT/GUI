@@ -5,10 +5,28 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QScreen>
+#include <QFont>
 
 int main(int argc, char *argv[])
 {
+    QApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+
     QApplication a(argc, argv);
+
+    if(a.primaryScreen() != nullptr)
+    {
+        qreal fontScale = a.primaryScreen()->logicalDotsPerInch() / 96.0;
+        if(fontScale < 1.0) fontScale = 1.0;
+        if(fontScale > 1.5) fontScale = 1.5;
+
+        QFont appFont = a.font();
+        qreal basePointSize = appFont.pointSizeF() > 0.0 ? appFont.pointSizeF() : 9.0;
+        appFont.setPointSizeF(basePointSize * fontScale);
+        a.setFont(appFont);
+    }
 
     a.setStyleSheet(R"(
     QToolTip {
