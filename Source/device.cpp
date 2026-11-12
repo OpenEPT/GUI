@@ -80,6 +80,11 @@ bool Device::acquisitionPause()
 
 bool Device::setName(QString aNewDeviceName)
 {
+    QString response;
+    QString command = "device setname -value=\"" + aNewDeviceName + "\"";
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    if(response != "OK") return false;
     m_params->setParamValue("deviceName", aNewDeviceName);
     return true;
 }
@@ -87,6 +92,17 @@ bool Device::setName(QString aNewDeviceName)
 bool Device::getName(QString *aDeviceName)
 {
     *aDeviceName = m_params->getParamValue("deviceName");
+    return true;
+}
+
+bool Device::getDeviceNameFromDevice()
+{
+    if(controlLink == NULL) return false;
+    QString name;
+    if(!controlLink->getDeviceName(&name)) return false;
+    name = name.trimmed();
+    if(name.isEmpty()) return false;
+    m_params->setParamValue("deviceName", name);
     return true;
 }
 
@@ -152,7 +168,7 @@ bool Device::establishStatusLink(QString ip)
     QString command = "device slink create -ip=" + ip +  " -port=" + port;
 
     if(controlLink == NULL) return false;
-    if(!controlLink->executeCommand(command, &response, 5000))
+    if(!controlLink->executeCommand(command, &response, 10000))
     {
         m_params->setParamInitialized("statusLinkPort",false);
         return false;
@@ -954,6 +970,75 @@ bool Device::getMAC()
     return true;
 }
 
+bool Device::setDeviceIp(QString value)
+{
+    QString response;
+    QString command = "device ipinfo ip set -value=" + value;
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    if(response != "OK") return false;
+    m_params->setParamValue("deviceIp", value);
+    return true;
+}
+
+bool Device::getDeviceIp()
+{
+    QString response;
+    QString command = "device ipinfo ip get";
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    QString value = response.trimmed();
+    if(value.isEmpty()) return false;
+    m_params->setParamValue("deviceIp", value);
+    return true;
+}
+
+bool Device::setDeviceNetmask(QString value)
+{
+    QString response;
+    QString command = "device ipinfo netmask set -value=" + value;
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    if(response != "OK") return false;
+    m_params->setParamValue("deviceNetmask", value);
+    return true;
+}
+
+bool Device::getDeviceNetmask()
+{
+    QString response;
+    QString command = "device ipinfo netmask get";
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    QString value = response.trimmed();
+    if(value.isEmpty()) return false;
+    m_params->setParamValue("deviceNetmask", value);
+    return true;
+}
+
+bool Device::setDeviceGateway(QString value)
+{
+    QString response;
+    QString command = "device ipinfo gateway set -value=" + value;
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    if(response != "OK") return false;
+    m_params->setParamValue("deviceGateway", value);
+    return true;
+}
+
+bool Device::getDeviceGateway()
+{
+    QString response;
+    QString command = "device ipinfo gateway get";
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    QString value = response.trimmed();
+    if(value.isEmpty()) return false;
+    m_params->setParamValue("deviceGateway", value);
+    return true;
+}
+
 bool Device::getHWSerial()
 {
     QString response;
@@ -1357,7 +1442,11 @@ double Device::obtainSamplingTime()
 bool Device::acquireDeviceConfiguration(device_adc_t aAdc)
 {
     adc = aAdc;
+    getDeviceNameFromDevice();
     getMAC();
+    getDeviceIp();
+    getDeviceNetmask();
+    getDeviceGateway();
     getHWSerial();
     getSWSerial();
     getSamplingPeriod();

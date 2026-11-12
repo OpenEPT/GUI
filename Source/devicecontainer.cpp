@@ -250,6 +250,54 @@ void DeviceContainer::fillDeviceSetFunctions()
     auto params = device->parameters();
 
     /**************************************************************
+     * GENERAL
+     **************************************************************/
+
+    {
+        auto &p = params->getParamRef("deviceName");
+        p.setFn = [this](const QVariant& v){
+            return device->setName(v.toString());
+        };
+        p.getFn = [this](){
+            device->getDeviceNameFromDevice();
+        };
+    }
+
+    /**************************************************************
+     * NETWORK
+     **************************************************************/
+
+    {
+        auto &p = params->getParamRef("deviceIp");
+        p.setFn = [this](const QVariant& v){
+            return device->setDeviceIp(v.toString());
+        };
+        p.getFn = [this](){
+            device->getDeviceIp();
+        };
+    }
+
+    {
+        auto &p = params->getParamRef("deviceNetmask");
+        p.setFn = [this](const QVariant& v){
+            return device->setDeviceNetmask(v.toString());
+        };
+        p.getFn = [this](){
+            device->getDeviceNetmask();
+        };
+    }
+
+    {
+        auto &p = params->getParamRef("deviceGateway");
+        p.setFn = [this](const QVariant& v){
+            return device->setDeviceGateway(v.toString());
+        };
+        p.getFn = [this](){
+            device->getDeviceGateway();
+        };
+    }
+
+    /**************************************************************
      * PROTECTION
      **************************************************************/
 

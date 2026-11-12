@@ -94,6 +94,7 @@ public:
     bool        acquisitionPause();
     bool        setName(QString aNewDeviceName);
     bool        getName(QString* aDeviceName);
+    bool        getDeviceNameFromDevice();
     void        controlLinkAssign(ControlLink* link);
     bool        establishStatusLink(QString ip);
     void        controlLinkReconnect();
@@ -126,6 +127,12 @@ public:
     bool        getShuntParam();
 
     bool        getMAC();
+    bool        setDeviceIp(QString value);
+    bool        getDeviceIp();
+    bool        setDeviceNetmask(QString value);
+    bool        getDeviceNetmask();
+    bool        setDeviceGateway(QString value);
+    bool        getDeviceGateway();
     bool        getHWSerial();
     bool        getSWSerial();
 

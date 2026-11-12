@@ -251,6 +251,48 @@ QList<Params::Param> defaultParams()
         },
         {
             {
+                "deviceNetmask",
+                "Device Netmask",
+                "Subnet mask used by the device.",
+                "",
+                DeviceParamDefs::DeviceConfig,
+                DeviceParamDefs::Network,
+                Params::Access::ReadWrite,
+                Params::Storage::LoadSave,
+                Params::Target::Device,
+                "255.255.255.0",
+                QVariant(),
+                QVariant(),
+                {},
+                true,
+                1
+            },
+            "255.255.255.0",
+            false
+        },
+        {
+            {
+                "deviceGateway",
+                "Device Gateway",
+                "Default gateway used by the device.",
+                "",
+                DeviceParamDefs::DeviceConfig,
+                DeviceParamDefs::Network,
+                Params::Access::ReadWrite,
+                Params::Storage::LoadSave,
+                Params::Target::Device,
+                "192.168.1.1",
+                QVariant(),
+                QVariant(),
+                {},
+                true,
+                1
+            },
+            "192.168.1.1",
+            false
+        },
+        {
+            {
                 "controlPort",
                 "Control Port",
                 "TCP port used for the control link.",
