@@ -8,6 +8,7 @@ StreamLink::StreamLink(QObject *parent)
 {
     port = 0;
     id  = 0;
+    udpSocket = nullptr;
     packetSize = STREAM_LINK_PACKET_SIZE;
     udpThread = new QThread(this);
     this->moveToThread(udpThread);
@@ -35,6 +36,29 @@ void StreamLink::enable()
     udpThread->start();
 }
 
+void StreamLink::disable()
+{
+    if(udpThread == nullptr) return;
+
+    if(udpThread->isRunning())
+    {
+        QMetaObject::invokeMethod(this, "closeSocket", Qt::BlockingQueuedConnection);
+        udpThread->quit();
+        udpThread->wait();
+    }
+}
+
+void StreamLink::closeSocket()
+{
+    if(udpSocket != nullptr)
+    {
+        udpSocket->disconnect();
+        udpSocket->close();
+        delete udpSocket;
+        udpSocket = nullptr;
+    }
+}
+
 void StreamLink::flush()
 {
     udpSocket->flush();
@@ -48,10 +72,7 @@ void StreamLink::setPacketSize(unsigned int aPacketSize)
 void StreamLink::initStreamLinkThread()
 {
     udpSocket = new QUdpSocket();
-    const bool bindOk = udpSocket->bind(QHostAddress::AnyIPv4,
-                                        port,
-                                        QUdpSocket::ShareAddress |
-                                        QUdpSocket::ReuseAddressHint);;
+    const bool bindOk = udpSocket->bind(QHostAddress::AnyIPv4, port);
     if(bindOk == false)
     {
         qDebug() << "StreamLink UDP bind failed";

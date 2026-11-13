@@ -41,6 +41,7 @@ bool Device::acquisitionStart()
     QString response;
     int streamID = m_params->getParamVariant("streamId").toInt();
     syncSamplesNoFromParameters();
+    if(streamLink == NULL) return false;
     streamLink->flush();
     if(adc == DEVICE_ADC_UNKNOWN) return false;
     QString command = "device stream start -sid=" + QString::number(streamID) + " -adc=" + QString::number(adc-1);
@@ -126,6 +127,12 @@ bool Device::createStreamLink(QString ip, int* id)
     if(controlLink == NULL) return false;
 
     /* Prepare stream server */
+    if(streamLink != NULL)
+    {
+        streamLink->disable();
+        delete streamLink;
+        streamLink = NULL;
+    }
     streamLink = new StreamLink();
     streamLink->setPort(port);
     streamLink->enable();
@@ -368,7 +375,7 @@ bool Device::setSamplesNo(unsigned int aSamplesNo)
     if(!controlLink->executeCommand(command, &response, 1000)) return false;
     //Parse response
     samplesNo = aSamplesNo;
-    streamLink->setPacketSize(aSamplesNo*2);
+    if(streamLink != NULL) streamLink->setPacketSize(aSamplesNo*2);
     dataProcessing->setSamplesNo(aSamplesNo);
     energyPointProcessing->setSamplesNo(aSamplesNo);
     m_params->setParamValue("streamPacketSize", QString::number(aSamplesNo));
@@ -2092,6 +2099,12 @@ void Device::onControlLinkConnected()
 
 void Device::onControlLinkDisconnected()
 {
+    if(streamLink != NULL)
+    {
+        streamLink->disable();
+        delete streamLink;
+        streamLink = NULL;
+    }
     emit sigControlLinkDisconnected();
 }
 

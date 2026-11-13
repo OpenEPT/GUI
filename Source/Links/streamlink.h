@@ -18,6 +18,7 @@ public:
     void            setID(unsigned int aID);
     unsigned int    getID();
     void            enable();
+    void            disable();
     void            flush();
     void            setPacketSize(unsigned int aPacketSize);
 
@@ -26,6 +27,7 @@ signals:
 
 private slots:
     void            initStreamLinkThread();
+    void            closeSocket();
     void            readPendingData();
 
 private:
