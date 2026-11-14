@@ -29,6 +29,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 
 private slots:
@@ -53,6 +54,7 @@ private:
     UpdateChecker               *updateChecker;
     /**/
     QList<DeviceContainer*>     deviceList;
+    bool                        appClosing = false;
     /**/
     QMenu                       *connectedDevicesMenu;
 

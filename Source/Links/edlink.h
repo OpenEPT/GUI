@@ -13,6 +13,7 @@ public:
     explicit EDLink(QObject *parent = nullptr);
 
     void                    startServer();
+    void                    stopServer();
     quint16                 getPort();
     void                    setPort(quint16 portNo);
 

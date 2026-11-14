@@ -15,6 +15,7 @@ Device::Device(QObject *parent, ApplicationParameters* params, unsigned int devi
     samplingPeriod          = (double)DEVICE_ADC_DEFAULT_SAMPLING_PERIOD;
     controlLink             = NULL;
     streamLink              = NULL;
+    statusLink              = NULL;
     energyPointLink         = NULL;
     dataProcessing          = new DataProcessing();
     energyPointProcessing   = new EPProcessing();
@@ -28,7 +29,37 @@ Device::Device(QObject *parent, ApplicationParameters* params, unsigned int devi
 
 Device::~Device()
 {
-    delete controlLink;
+    if(streamLink != NULL)
+    {
+        streamLink->disable();
+        delete streamLink;
+        streamLink = NULL;
+    }
+    if(statusLink != NULL)
+    {
+        statusLink->stopServer();
+        delete statusLink;
+        statusLink = NULL;
+    }
+    if(energyPointLink != NULL)
+    {
+        energyPointLink->stopServer();
+        delete energyPointLink;
+        energyPointLink = NULL;
+    }
+    if(controlLink != NULL)
+    {
+        delete controlLink;
+        controlLink = NULL;
+    }
+}
+
+void Device::closeConnection()
+{
+    if(controlLink != NULL)
+    {
+        controlLink->sendConnectionClose(1000);
+    }
 }
 
 DeviceParameters *Device::parameters() const
@@ -125,6 +156,7 @@ bool Device::createStreamLink(QString ip, int* id)
     quint16 port = m_AppParams->getParamValue("streamServiceBasePort").toUShort() + deviceIDDynamic;
     QString command = "device stream create -ip=" + ip +  " -port=" + QString::number(port);
     if(controlLink == NULL) return false;
+    streamInterfaceIp = ip;
 
     /* Prepare stream server */
     if(streamLink != NULL)
@@ -139,22 +171,22 @@ bool Device::createStreamLink(QString ip, int* id)
 
     QObject::connect(streamLink, &StreamLink::sigNewSamplesBufferReceived, dataProcessing, &DataProcessing::onNewSampleBufferReceived, Qt::QueuedConnection);
     connect(dataProcessing, SIGNAL(sigNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)),
-            this, SLOT(onNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)));
+            this, SLOT(onNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)), Qt::UniqueConnection);
 
     connect(dataProcessing, SIGNAL(sigNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)),
-            this, SLOT(onNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)));
+            this, SLOT(onNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)), Qt::UniqueConnection);
 
-    connect(dataProcessing, SIGNAL(sigSamplesBufferReceiveStatistics(double,uint,uint,uint,unsigned short)), this, SLOT(onNewSamplesBuffersProcessingStatistics(double,uint,uint,uint,unsigned short)));
+    connect(dataProcessing, SIGNAL(sigSamplesBufferReceiveStatistics(double,uint,uint,uint,unsigned short)), this, SLOT(onNewSamplesBuffersProcessingStatistics(double,uint,uint,uint,unsigned short)), Qt::UniqueConnection);
 
-    connect(dataProcessing, SIGNAL(sigEBP(QVector<double>,QVector<double>)), this, SLOT(onNewEBP(QVector<double>,QVector<double>)));
+    connect(dataProcessing, SIGNAL(sigEBP(QVector<double>,QVector<double>)), this, SLOT(onNewEBP(QVector<double>,QVector<double>)), Qt::UniqueConnection);
 
     connect(dataProcessing, SIGNAL(sigSignalStatistics(dataprocessing_dev_info_t,dataprocessing_dev_info_t,dataprocessing_dev_info_t)),
-            this, SLOT(onNewStatisticsReceived(dataprocessing_dev_info_t,dataprocessing_dev_info_t,dataprocessing_dev_info_t)));
+            this, SLOT(onNewStatisticsReceived(dataprocessing_dev_info_t,dataprocessing_dev_info_t,dataprocessing_dev_info_t)), Qt::UniqueConnection);
 
-    connect(dataProcessing, SIGNAL(sigAverageValues(double, double)), chargingAnalysis, SLOT(onAddData(double, double)));
+    connect(dataProcessing, SIGNAL(sigAverageValues(double, double)), chargingAnalysis, SLOT(onAddData(double, double)), Qt::UniqueConnection);
 
     connect(chargingAnalysis, SIGNAL(sigChargingStatusChanged(charginganalysis_status_t)),
-            this, SLOT(onChargingStatusChanged(charginganalysis_status_t)));
+            this, SLOT(onChargingStatusChanged(charginganalysis_status_t)), Qt::UniqueConnection);
 
     /*  */
     if(!controlLink->executeCommand(command, &response, 3000)) return false;
@@ -165,6 +197,24 @@ bool Device::createStreamLink(QString ip, int* id)
     m_params->setParamValue("streamId",QString::number(streamID));
 
     return true;
+}
+
+bool Device::isStreamLinkConfigured()
+{
+    return !streamInterfaceIp.isEmpty();
+}
+
+bool Device::recreateStreamLink()
+{
+    if(streamInterfaceIp.isEmpty()) return false;
+    int streamID = -1;
+    return createStreamLink(streamInterfaceIp, &streamID);
+}
+
+bool Device::reestablishStatusLink()
+{
+    if(streamInterfaceIp.isEmpty()) return false;
+    return establishStatusLink(streamInterfaceIp);
 }
 
 bool Device::establishStatusLink(QString ip)
@@ -2105,6 +2155,14 @@ void Device::onControlLinkDisconnected()
         delete streamLink;
         streamLink = NULL;
     }
+
+    if(dataProcessing->getAcquisitionStatus() == DATAPROCESSING_ACQUISITION_STATUS_ACTIVE)
+    {
+        dataProcessing->setAcquisitionStatus(DATAPROCESSING_ACQUISITION_STATUS_INACTIVE);
+        chargingAnalysis->clear();
+        emit sigAcqusitionStopped();
+    }
+
     emit sigControlLinkDisconnected();
 }
 

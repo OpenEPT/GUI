@@ -16,6 +16,7 @@ public:
     explicit StatusLink(QObject *parent = nullptr);
 
     void                    startServer();
+    void                    stopServer();
     void                    setPort(quint16 aPortNo);
     quint16                 getPort();
 

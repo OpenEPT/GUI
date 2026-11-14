@@ -583,6 +583,7 @@ DeviceContainer::~DeviceContainer()
 
     if(device)
     {
+        device->closeConnection();
         device->deleteLater();
         device = nullptr;
     }
@@ -619,6 +620,11 @@ DeviceWnd *DeviceContainer::getDeviceWnd()
     return deviceWnd;
 }
 
+QDockWidget *DeviceContainer::getDock()
+{
+    return m_dock;
+}
+
 void DeviceContainer::onDeviceControlLinkDisconnected()
 {
     log->printLogMessage("Device control link disconnected", LOG_MESSAGE_TYPE_WARNING);
@@ -629,6 +635,27 @@ void DeviceContainer::onDeviceControlLinkConnected()
 {
     log->printLogMessage("Device control link established", LOG_MESSAGE_TYPE_INFO);
     deviceWnd->setDeviceNetworkState(DEVICE_STATE_CONNECTED);
+
+    if(device->isStreamLinkConfigured())
+    {
+        if(device->recreateStreamLink())
+        {
+            log->printLogMessage("Stream link re-established after reconnect. Start acquisition to resume streaming", LOG_MESSAGE_TYPE_INFO);
+            deviceWnd->setDeviceInterfaceSelectionState(DEVICE_INTERFACE_SELECTION_STATE_SELECTED);
+            if(device->reestablishStatusLink())
+            {
+                log->printLogMessage("Status link re-established after reconnect", LOG_MESSAGE_TYPE_INFO);
+            }
+            else
+            {
+                log->printLogMessage("Unable to re-establish status link after reconnect", LOG_MESSAGE_TYPE_WARNING);
+            }
+        }
+        else
+        {
+            log->printLogMessage("Unable to re-establish stream link after reconnect", LOG_MESSAGE_TYPE_ERROR);
+        }
+    }
 }
 
 void DeviceContainer::onDeviceStatusLinkNewDeviceAdded(QString aDeviceIP)

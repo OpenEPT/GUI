@@ -9,6 +9,9 @@
 #define CONTROL_LINK_COMMAND_TIMEOUT    1000
 #define CONTROL_LINK_RECONNECT_PERIOD   1000
 #define CONTROL_LINK_SERIAL_BAUDRATE    115200
+#define CONTROL_LINK_HEARTBEAT_PERIOD   2000
+#define CONTROL_LINK_HEARTBEAT_TIMEOUT  1000
+#define CONTROL_LINK_HEARTBEAT_MAX_MISS 2
 
 class SerialLink;
 
@@ -39,6 +42,7 @@ public:
     bool                    transferBdRead(QByteArray* out, int timeout);
     bool                    executeCommand(QString command, QString* response, int timeout);
     bool                    executeCommand(QByteArray request, QString* response, int timeout);
+    bool                    sendConnectionClose(int timeout);
 
     QString                 getDeviceIP_Addr();
     quint16                 getDeviceIP_Port();
@@ -53,6 +57,7 @@ public slots:
     void                    onReconnected();
     void                    reconnect();
     void                    onSerialDisconnected();
+    void                    onHeartbeat();
 
 private:
 
@@ -64,6 +69,9 @@ private:
     quint16                 portNumber;
     control_link_status_t   linkStatus;
     QTimer                  *reconnectTimer;
+    QTimer                  *heartbeatTimer;
+    int                     missedHeartbeats;
+    bool                    commandBusy;
 
     bool                    setSocketKeepAlive();
     bool                    prvReadResponse(QString* response, int timeout);

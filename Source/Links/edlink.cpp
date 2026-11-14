@@ -7,6 +7,7 @@
 EDLink::EDLink(QObject *parent)
     : QObject{parent}
 {
+    tcpServer       = nullptr;
     tcpServerThread = new QThread(this);
     tcpServerThread->setObjectName("OpenEPT - EP server");
     connect(tcpServerThread, SIGNAL(started()),this,SLOT(onServerStarted()));
@@ -15,6 +16,32 @@ EDLink::EDLink(QObject *parent)
 void EDLink::startServer()
 {
     tcpServerThread->start();
+}
+
+void EDLink::stopServer()
+{
+    for(QTcpSocket* clientSocket : clientList)
+    {
+        if(clientSocket != nullptr)
+        {
+            clientSocket->close();
+            clientSocket->deleteLater();
+        }
+    }
+    clientList.clear();
+
+    if(tcpServer != nullptr)
+    {
+        tcpServer->close();
+        tcpServer->deleteLater();
+        tcpServer = nullptr;
+    }
+
+    if(tcpServerThread != nullptr && tcpServerThread->isRunning())
+    {
+        tcpServerThread->quit();
+        tcpServerThread->wait();
+    }
 }
 
 quint16 EDLink::getPort()

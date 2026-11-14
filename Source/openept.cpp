@@ -86,6 +86,7 @@ OpenEPT::OpenEPT(QString aWorkspacePath, QWidget *parent)
 
 void OpenEPT::closeEvent(QCloseEvent *event)
 {
+    appClosing = true;
     for(int i = 0; i < deviceList.size(); i++)
     {
         if(deviceList[i]->getDeviceWnd())
@@ -174,6 +175,10 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
                           QDockWidget::DockWidgetClosable);
         addDockWidget(Qt::TopDockWidgetArea, dock);
 
+        dock->installEventFilter(this);
+
+        /* Same as other devices: opens as a tab, can be dragged out into a
+           separate floating window and returned to a tab. */
         QList<QDockWidget*> existing = findChildren<QDockWidget*>();
         for(QDockWidget *existingDock : existing)
         {
@@ -226,8 +231,12 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
 
     addDockWidget(Qt::TopDockWidgetArea, dock);
 
-    QList<QDockWidget*> docks = findChildren<QDockWidget*>();
+    dock->installEventFilter(this);
 
+    /* By default a device opens as a tab alongside the others. It can be
+       dragged out into a separate floating window, and returned to a tab by
+       dragging it back (or by maximizing the floating window). */
+    QList<QDockWidget*> docks = findChildren<QDockWidget*>();
     for(QDockWidget *existingDock : docks)
     {
         if(existingDock != dock &&
@@ -251,6 +260,58 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
 void OpenEPT::setTheme()
 {
     //setStyleSheet("color:white;background-color:#404241;border-color:#404241");
+}
+
+bool OpenEPT::eventFilter(QObject *watched, QEvent *event)
+{
+    if(event->type() == QEvent::Close && !appClosing)
+    {
+        for(int i = 0; i < deviceList.size(); i++)
+        {
+            if(deviceList[i]->getDock() == watched)
+            {
+                DeviceContainer* container = deviceList[i];
+                QMetaObject::invokeMethod(this, [this, container]()
+                {
+                    onDeviceContainerDeviceWndClosed(container);
+                }, Qt::QueuedConnection);
+                break;
+            }
+        }
+    }
+    else if(event->type() == QEvent::WindowStateChange)
+    {
+        QDockWidget* dock = qobject_cast<QDockWidget*>(watched);
+        if(dock != nullptr && dock->isFloating() && (dock->windowState() & Qt::WindowMaximized))
+        {
+            /* Maximizing a floating device window re-docks it into the main
+               window and tabs it with the other docked devices. Dragging a
+               tab back out turns it into a floating classic window again. */
+            QDockWidget* target = nullptr;
+            QList<QDockWidget*> docks = findChildren<QDockWidget*>();
+            for(QDockWidget* other : docks)
+            {
+                if(other != dock && !other->isFloating() &&
+                   other->objectName().startsWith("DeviceDock_"))
+                {
+                    target = other;
+                    break;
+                }
+            }
+            QMetaObject::invokeMethod(this, [this, dock, target]()
+            {
+                dock->setWindowState(dock->windowState() & ~Qt::WindowMaximized);
+                dock->setFloating(false);
+                if(target != nullptr)
+                {
+                    tabifyDockWidget(target, dock);
+                }
+                dock->show();
+                dock->raise();
+            }, Qt::QueuedConnection);
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void OpenEPT::onDeviceContainerDeviceWndClosed(DeviceContainer *container)

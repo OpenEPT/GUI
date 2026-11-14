@@ -99,6 +99,10 @@ public:
     bool        establishStatusLink(QString ip);
     void        controlLinkReconnect();
     bool        createStreamLink(QString ip, int* id);
+    bool        recreateStreamLink();
+    bool        reestablishStatusLink();
+    bool        isStreamLinkConfigured();
+    void        closeConnection();
     void        epLinkServerCreate();
     void        statusLinkServerCreate();
     bool        establishEPLink(QString ip);
@@ -320,6 +324,7 @@ private:
     ControlLink*                    controlLink;
     StatusLink*                     statusLink;
     StreamLink*                     streamLink;
+    QString                         streamInterfaceIp;
     EDLink*                         energyPointLink;
     DataProcessing*                 dataProcessing;
     ChargingAnalysis*               chargingAnalysis;

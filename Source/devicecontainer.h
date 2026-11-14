@@ -28,6 +28,7 @@ public:
     bool getDeviceName(QString* name);
     Device* getDevice();
     DeviceWnd* getDeviceWnd();
+    QDockWidget* getDock();
 signals:
     void    sigDeviceClosed(DeviceContainer* container);
 

@@ -3,6 +3,7 @@
 StatusLink::StatusLink(QObject *parent)
     : QObject{parent}
 {
+    tcpServer       = nullptr;
     tcpServerThread = new QThread(this);
     tcpServerThread->setObjectName("OpenEPT - Status link server");
     connect(tcpServerThread, SIGNAL(started()),this,SLOT(onServerStarted()));
@@ -11,6 +12,32 @@ StatusLink::StatusLink(QObject *parent)
 void StatusLink::startServer()
 {
     tcpServerThread->start();
+}
+
+void StatusLink::stopServer()
+{
+    for(QTcpSocket* clientSocket : clientList)
+    {
+        if(clientSocket != nullptr)
+        {
+            clientSocket->close();
+            clientSocket->deleteLater();
+        }
+    }
+    clientList.clear();
+
+    if(tcpServer != nullptr)
+    {
+        tcpServer->close();
+        tcpServer->deleteLater();
+        tcpServer = nullptr;
+    }
+
+    if(tcpServerThread != nullptr && tcpServerThread->isRunning())
+    {
+        tcpServerThread->quit();
+        tcpServerThread->wait();
+    }
 }
 
 void StatusLink::setPort(quint16 aPortNo)
