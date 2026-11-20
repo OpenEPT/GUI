@@ -2110,6 +2110,7 @@ bool Device::getUVoltageStatus(bool *status)
 {
     QString response;
     QString command = "device uvoltage state get";
+    if(controlLink == NULL) return false;
     if(!controlLink->executeCommand(command, &response, 1000)) return false;
     //Parse response
     uvoltage = response.toDouble();
@@ -2122,6 +2123,7 @@ bool Device::getOVoltageStatus(bool *status)
 {
     QString response;
     QString command = "device ovoltage state get";
+    if(controlLink == NULL) return false;
     if(!controlLink->executeCommand(command, &response, 1000)) return false;
     //Parse response
     ovoltage = response.toDouble();
@@ -2134,6 +2136,7 @@ bool Device::getOCurrentStatus(bool *status)
 {
     QString response;
     QString command = "device ocurrent state get";
+    if(controlLink == NULL) return false;
     if(!controlLink->executeCommand(command, &response, 1000)) return false;
     //Parse response
     ocurrent = response.toDouble();

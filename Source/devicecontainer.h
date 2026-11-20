@@ -237,6 +237,8 @@ private:
 
     void                            logResult(bool status, const QString& successMsg, const QString& errorMsg);
 
+    void                            refreshProtectionStatuses();
+
     double                          elapsedTime;
     QTimer                          *timer;
 

@@ -815,6 +815,16 @@ void DeviceContainer::onDeviceWndBatteryStatusChanged(bool status)
               "Unable to set Battery status");
 }
 
+void DeviceContainer::refreshProtectionStatuses()
+{
+    /* The reset edge should raise a status-link notification, but that can be
+       missed or left stale. Query the actual protection states from the device
+       so the GUI reflects what is really active after a reset. */
+    device->getUVoltageStatus();
+    device->getOVoltageStatus();
+    device->getOCurrentStatus();
+}
+
 void DeviceContainer::onDeviceWndResetProtection()
 {
     bool ok = device->latchTrigger();
@@ -822,6 +832,8 @@ void DeviceContainer::onDeviceWndResetProtection()
     logResult(ok,
               "Protection reset successfully executed",
               "Unable to reset protection");
+
+    refreshProtectionStatuses();
 }
 
 void DeviceContainer::onConsoleWndMessageRcvd(QString msg)
@@ -1984,10 +1996,8 @@ void DeviceContainer::onDeviceWndAutoCalSetLoadEnabled(bool enabled)
 void DeviceContainer::onDeviceWndAutoCalResetProtection()
 {
     device->latchTrigger();
-    uVoltageActive = false;
-    oVoltageActive = false;
-    oCurrentActive = false;
     deviceWnd->autoCalibrationLog("Protection latch reset requested");
+    refreshProtectionStatuses();
 }
 
 void DeviceContainer::onDeviceWndCalibrationStoreRequest()
