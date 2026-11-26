@@ -22,6 +22,8 @@ class QGroupBox;
 class QTabWidget;
 class QLayout;
 class QComboBox;
+class QCheckBox;
+class QSpinBox;
 
 namespace Ui {
 class ConfigurationWnd;
@@ -51,7 +53,11 @@ public:
     void setChargerBDProgress(int percent, const QString &text);
     void resetChargerBDProgress();
 
+    /* Show a "KeepAlive packets" group (checkbox + period). Used by the CLP. */
+    void enableKeepAliveGroup(bool enable = true);
+
 signals:
+    void sigKeepAliveConfigChanged(bool enabled, int periodMs);
     void sigDeviceConfigSet(QMap<QString, QString> changedFields);
     void sigDeviceConfigStore();
     void sigApplicationConfigSet(QMap<QString, QString> changedFields);
@@ -90,6 +96,13 @@ private slots:
 
 private:
     Ui::ConfigurationWnd *ui;
+
+    /* KeepAlive packets group (CLP only; hidden by default) */
+    void        buildKeepAliveGroup(QVBoxLayout *targetLayout, int index);
+    bool        m_keepAliveGroupEnabled = false;
+    QGroupBox  *keepAliveGroup          = nullptr;
+    QCheckBox  *keepAliveEnableCheck    = nullptr;
+    QSpinBox   *keepAlivePeriodSpin     = nullptr;
 
     ParameterStore *m_params;
 

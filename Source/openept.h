@@ -9,6 +9,7 @@
 #include "Windows/AddDevice/adddevicewnd.h"
 #include "Windows/DataAnalyzer/dataanalyzer.h"
 #include "devicecontainer.h"
+#include "clpcontainer.h"
 #include "Windows/Device/energycontrolwnd.h"
 #include "Windows/ApplicationConf/applicationconfwnd.h"
 #include "Processing/Parameters/applicationparameters.h"
@@ -36,6 +37,7 @@ private slots:
     void onActionAddSingleDeviceTriggered();
     void onAddDeviceWndAddDevice(QString aIpAddress, QString aPort, int aDeviceType);
     void onDeviceContainerDeviceWndClosed(DeviceContainer* container);
+    void onCLPContainerDeviceWndClosed(CLPContainer* container);
     void onDeviceContainerAllDeviceWndClosed();
     void onActionOpenAndProcessData();
     void onActionAppSettings();
@@ -54,6 +56,7 @@ private:
     UpdateChecker               *updateChecker;
     /**/
     QList<DeviceContainer*>     deviceList;
+    QList<CLPContainer*>        clpList;
     bool                        appClosing = false;
     /**/
     QMenu                       *connectedDevicesMenu;

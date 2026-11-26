@@ -147,12 +147,69 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
         return false;
     }
 
+    /* A CLP speaks the plain-text protocol over TCP (via the ESP bridge), not
+     * the EPP binary 0xA5 framing. Select it before the first command. */
+    if(aDeviceType == ADD_DEVICE_TYPE_CLP)
+        tmpControlLink->setProtocol(CONTROL_LINK_PROTOCOL_CLP);
+
     if(!tmpControlLink->getDeviceName(&deviceName))
     {
         delete tmpControlLink;
         return false;
     }
 
+
+    /* A CLP device uses its own, separate class set (CLPDevice/CLPWnd/
+     * CLPContainer). It connects over TCP like an EPP and is identified the
+     * same way (its name arrives from "device hello"), but it has far fewer
+     * controls (no load control, battery params or sampling-period settings). */
+    if(aDeviceType == ADD_DEVICE_TYPE_CLP)
+    {
+        CLPDevice *tmpCLPDevice = new CLPDevice(0, m_AppParam, connectedDeviceNumber++);
+        tmpCLPDevice->controlLinkAssign(tmpControlLink);
+
+        CLPWnd *tmpCLPWnd = new CLPWnd(0);
+        tmpCLPWnd->setWindowTitle(deviceName);
+        tmpCLPWnd->setDeviceNetworkState(DEVICE_STATE_CONNECTED);
+        tmpCLPWnd->setDeviceInterfaceSelectionState(DEVICE_INTERFACE_SELECTION_STATE_UNDEFINED);
+        tmpCLPWnd->setParameters(tmpCLPDevice->parameters());
+
+        QDockWidget *dock = new QDockWidget(deviceName, this);
+
+        CLPContainer *tmpCLPContainer = new CLPContainer(NULL, tmpCLPWnd, tmpCLPDevice, m_AppParam, dock);
+        connect(tmpCLPContainer, SIGNAL(sigDeviceClosed(CLPContainer*)), this, SLOT(onCLPContainerDeviceWndClosed(CLPContainer*)));
+
+        QAction* tmpDeviceAction = new QAction(deviceName);
+        connectedDevicesMenu->addAction(tmpDeviceAction);
+
+        dock->setObjectName("DeviceDock_" + QString::number(connectedDeviceNumber));
+        dock->setWidget(tmpCLPWnd);
+        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+        dock->setFeatures(QDockWidget::DockWidgetMovable |
+                          QDockWidget::DockWidgetFloatable |
+                          QDockWidget::DockWidgetClosable);
+        addDockWidget(Qt::TopDockWidgetArea, dock);
+        dock->installEventFilter(this);
+
+        QList<QDockWidget*> clpDocks = findChildren<QDockWidget*>();
+        for(QDockWidget *existingDock : clpDocks)
+        {
+            if(existingDock != dock &&
+               existingDock->objectName().startsWith("DeviceDock_"))
+            {
+                tabifyDockWidget(existingDock, dock);
+                break;
+            }
+        }
+
+        dock->show();
+        dock->raise();
+
+        clpList.append(tmpCLPContainer);
+
+        setTheme();
+        return true;
+    }
 
     /* Create device */
     Device  *tmpDevice = new Device(0, m_AppParam, connectedDeviceNumber++);
@@ -278,6 +335,18 @@ bool OpenEPT::eventFilter(QObject *watched, QEvent *event)
                 break;
             }
         }
+        for(int i = 0; i < clpList.size(); i++)
+        {
+            if(clpList[i]->getDock() == watched)
+            {
+                CLPContainer* clpContainer = clpList[i];
+                QMetaObject::invokeMethod(this, [this, clpContainer]()
+                {
+                    onCLPContainerDeviceWndClosed(clpContainer);
+                }, Qt::QueuedConnection);
+                break;
+            }
+        }
     }
     else if(event->type() == QEvent::WindowStateChange)
     {
@@ -341,6 +410,28 @@ void OpenEPT::onDeviceContainerDeviceWndClosed(DeviceContainer *container)
 //    }
 
     /* ===== DELETE CONTAINER (cascade) ===== */
+    delete container;
+}
+
+void OpenEPT::onCLPContainerDeviceWndClosed(CLPContainer *container)
+{
+    CLPDevice* device = container->getDevice();
+
+    QString name;
+    device->getName(&name);
+
+    QList<QAction*> actionList = connectedDevicesMenu->actions();
+    for(int i = 0; i < actionList.size(); i++)
+    {
+        if(actionList[i]->text() == name)
+        {
+            connectedDevicesMenu->removeAction(actionList[i]);
+            break;
+        }
+    }
+
+    clpList.removeOne(container);
+
     delete container;
 }
 

@@ -22,6 +22,7 @@ ControlLink::ControlLink(QObject *parent)
     tcpSocket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
     serialLink      =   nullptr;
     transport       =   CONTROL_LINK_TRANSPORT_TCP;
+    protocol        =   CONTROL_LINK_PROTOCOL_EPP;
     ipAddress       =   "0.0.0.0";
     serialPortName  =   "";
     portNumber      =   0;
@@ -31,6 +32,8 @@ ControlLink::ControlLink(QObject *parent)
 
     missedHeartbeats = 0;
     commandBusy      = false;
+    heartbeatEnabled = true;
+    heartbeatPeriodMs = CONTROL_LINK_HEARTBEAT_PERIOD;
     heartbeatTimer   = new QTimer(this);
     connect(heartbeatTimer, SIGNAL(timeout()), this, SLOT(onHeartbeat()));
 
@@ -196,6 +199,11 @@ bool                    ControlLink::getDeviceName(QString *deviceName)
     *deviceName = response;
     return true;
 }
+
+void ControlLink::setProtocol(control_link_protocol_t aProtocol)
+{
+    protocol = aProtocol;
+}
 bool ControlLink::executeCommand(QString command, QString* response, int timeout)
 {
     if(response == nullptr)
@@ -216,16 +224,24 @@ bool ControlLink::executeCommand(QString command, QString* response, int timeout
         return serialLink->executeCommand(command, response, timeout);
     }
 
-    /* ===== TCP (EPP): binary 0xA5 framing ===== */
+    /* ===== TCP command framing ===== */
     QByteArray packet;
 
-    /* HEADER */
-    packet.append((char)0xA5);
-    packet.append((char)0xA5);
-    packet.append('H');
-
-    /* PAYLOAD */
-    packet.append(command.toUtf8());
+    if(protocol == CONTROL_LINK_PROTOCOL_CLP)
+    {
+        /* CLP: plain-text command terminated by CRLF. The ESP bridge wraps it
+         * as "\r\n-c:<command>\r\n" toward the STM; no 0xA5 header here. */
+        packet.append(command.toUtf8());
+        packet.append("\r\n");
+    }
+    else
+    {
+        /* EPP: binary "0xA5 0xA5 H" header + command. */
+        packet.append((char)0xA5);
+        packet.append((char)0xA5);
+        packet.append('H');
+        packet.append(command.toUtf8());
+    }
 
     bool prevBusy = commandBusy;
     commandBusy = true;
@@ -240,7 +256,7 @@ bool ControlLink::executeCommand(QString command, QString* response, int timeout
     if(ok && !prevBusy && linkStatus == CONTROL_LINK_STATUS_ESTABLISHED)
     {
         missedHeartbeats = 0;
-        heartbeatTimer->start(CONTROL_LINK_HEARTBEAT_PERIOD);
+        if(heartbeatEnabled) heartbeatTimer->start(heartbeatPeriodMs);
     }
     return ok;
 }
@@ -306,7 +322,7 @@ bool ControlLink::executeCommand(QByteArray request, QString* response, int time
     if(ok && !prevBusy && linkStatus == CONTROL_LINK_STATUS_ESTABLISHED)
     {
         missedHeartbeats = 0;
-        heartbeatTimer->start(CONTROL_LINK_HEARTBEAT_PERIOD);
+        if(heartbeatEnabled) heartbeatTimer->start(heartbeatPeriodMs);
     }
     return ok;
 }
@@ -392,13 +408,35 @@ void ControlLink::onReconnected()
     linkStatus = CONTROL_LINK_STATUS_ESTABLISHED;
     setSocketKeepAlive();
     missedHeartbeats = 0;
-    heartbeatTimer->start(CONTROL_LINK_HEARTBEAT_PERIOD);
+    if(heartbeatEnabled) heartbeatTimer->start(heartbeatPeriodMs);
     emit sigConnected();
 
 }
 
+void ControlLink::setHeartbeatEnabled(bool enabled)
+{
+    heartbeatEnabled = enabled;
+    if(heartbeatTimer == nullptr) return;
+    if(enabled)
+    {
+        if(linkStatus == CONTROL_LINK_STATUS_ESTABLISHED) heartbeatTimer->start(heartbeatPeriodMs);
+    }
+    else
+    {
+        heartbeatTimer->stop();
+    }
+}
+
+void ControlLink::setHeartbeatPeriod(int periodMs)
+{
+    if(periodMs <= 0) return;
+    heartbeatPeriodMs = periodMs;
+    if(heartbeatTimer != nullptr && heartbeatTimer->isActive()) heartbeatTimer->start(heartbeatPeriodMs);
+}
+
 void ControlLink::onHeartbeat()
 {
+    if(!heartbeatEnabled) return;
     if(transport != CONTROL_LINK_TRANSPORT_TCP) return;
     if(linkStatus != CONTROL_LINK_STATUS_ESTABLISHED) return;
 
@@ -409,8 +447,11 @@ void ControlLink::onHeartbeat()
         return;
     }
 
+    /* Both EPP and CLP use "device ping" as the keep-alive command. */
+    QString heartbeatCmd = QString("device ping");
+
     QString response;
-    if(executeCommand(QString("device ping"), &response, CONTROL_LINK_HEARTBEAT_TIMEOUT))
+    if(executeCommand(heartbeatCmd, &response, CONTROL_LINK_HEARTBEAT_TIMEOUT))
     {
         missedHeartbeats = 0;
         return;

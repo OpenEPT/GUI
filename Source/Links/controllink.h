@@ -27,6 +27,12 @@ typedef enum{
     CONTROL_LINK_STATUS_RECONNECTING
 }control_link_status_t;
 
+/* Command/response protocol spoken over a TCP control link */
+typedef enum{
+    CONTROL_LINK_PROTOCOL_EPP,      /*!< EPP: binary "0xA5 0xA5 H" framing, "device ping" heartbeat */
+    CONTROL_LINK_PROTOCOL_CLP       /*!< CLP: plain-text commands (via the ESP bridge), "device hello" heartbeat */
+}control_link_protocol_t;
+
 class ControlLink : public QObject
 {
     Q_OBJECT
@@ -36,6 +42,7 @@ public:
     control_link_status_t   establishLink(QString aIpAddress, QString aPortNumber);
     control_link_status_t   establishSerialLink(QString aPortName, qint32 aBaudRate = CONTROL_LINK_SERIAL_BAUDRATE);
     bool                    getDeviceName(QString* deviceName);
+    void                    setProtocol(control_link_protocol_t aProtocol);
 
     /* Binary board-data (EEPROM) transfer over serial (0xA5 0xA5 frame). */
     bool                    transferBdWrite(const QByteArray& data, int timeout);
@@ -46,6 +53,10 @@ public:
 
     QString                 getDeviceIP_Addr();
     quint16                 getDeviceIP_Port();
+
+    /* Keep-alive ("device ping") control: enable/disable and set the interval. */
+    void                    setHeartbeatEnabled(bool enabled);
+    void                    setHeartbeatPeriod(int periodMs);
 
 signals:
     void                    sigDisconnected();
@@ -64,6 +75,7 @@ private:
     QTcpSocket              *tcpSocket;
     SerialLink              *serialLink;        /*!< Threaded serial transport (charger) */
     control_link_transport_t transport;
+    control_link_protocol_t  protocol;
     QString                 ipAddress;
     QString                 serialPortName;
     quint16                 portNumber;
@@ -72,6 +84,8 @@ private:
     QTimer                  *heartbeatTimer;
     int                     missedHeartbeats;
     bool                    commandBusy;
+    bool                    heartbeatEnabled;
+    int                     heartbeatPeriodMs;
 
     bool                    setSocketKeepAlive();
     bool                    prvReadResponse(QString* response, int timeout);
