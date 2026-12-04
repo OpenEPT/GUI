@@ -150,6 +150,20 @@ bool CLPDevice::setSamplingPeriod(QString periodMs)
     return true;
 }
 
+bool CLPDevice::setTransmissionPeriod(QString periodMs)
+{
+    if(controlLink == NULL) return false;
+    unsigned int ms = periodMs.toUInt();
+    if(ms == 0U) return false;
+
+    QString response;
+    QString command = QString("device stream transmission set -period=%1").arg(ms);
+    if(!controlLink->executeCommand(command, &response, 3000)) return false;
+
+    m_params->setParamValue("transmissionPeriod", QString::number(ms));
+    return true;
+}
+
 void CLPDevice::setMaxNumberOfPackets(unsigned int maxPackets)
 {
     clpDataProcessing->setNumberOfBuffersToCollect((int)maxPackets);

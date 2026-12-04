@@ -48,6 +48,7 @@ public:
     void            printConsoleMsg(QString msg, bool exeStatus);
     void            setDeviceInterfaceSelectionState(device_interface_selection_state_t selectionState=DEVICE_INTERFACE_SELECTION_STATE_UNDEFINED);
     bool            setSamplingPeriod(QString stime);
+    bool            setTransmissionPeriod(QString period);
     bool            setLoadState(bool state);
     bool            setPPathState(bool state);
     bool            setBatState(bool state);
@@ -122,6 +123,7 @@ public:
 signals:
     void            sigWndClosed();
     void            sigSamplingPeriodChanged(QString time);
+    void            sigTransmissionPeriodChanged(QString period);
     void            sigSamplesNoChanged(unsigned int newSamplesNo);
     void            sigResolutionChanged(QString resolution);
     void            sigADCChanged(QString adc);
@@ -209,6 +211,7 @@ public slots:
     void            onDataAnalyzerPressed();
     void            onSetConsumptionName();
     void            onSamplingPeriodChanged();
+    void            onTransmissionPeriodChanged();
     void            onInterfaceChanged(QString interfaceInfo);
     void            onAdvConfigurationChanged(QVariant aConfig);
     void            onAdvConfigurationReqested(void);

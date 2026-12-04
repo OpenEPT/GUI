@@ -343,6 +343,27 @@ QList<Params::Param> defaultParams()
         },
         {
             {
+                "transmissionPeriod",
+                "Transmission Period",
+                "Samples are buffered for this period and sent as one batch.",
+                "ms",
+                DeviceParamDefs::DeviceConfig,
+                DeviceParamDefs::ADC,
+                Params::Access::ReadWrite,
+                Params::Storage::LoadSave,
+                Params::Target::Device,
+                1000,
+                0,
+                QVariant(),
+                {},
+                true,
+                7
+            },
+            1000,
+            true
+        },
+        {
+            {
                 "adcVRef",
                 "ADC Voltage Ref",
                 "ADC Voltage Reference voltage",

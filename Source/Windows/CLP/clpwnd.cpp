@@ -120,6 +120,7 @@ CLPWnd::CLPWnd(QWidget *parent) :
     ui->statisticsSamplingPeriodLabe2->setText(QString::number(1000));
     ui->statisticsSamplingTimeLabe2->setText(QString::number(1000));
     ui->samplingPeriodLine->setText(QString::number(1000));    /* default sampling period: 1000 ms */
+    ui->transmissionPeriodLine->setText(QString::number(1000)); /* default transmission period: 1000 ms */
 
 
 
@@ -142,6 +143,7 @@ CLPWnd::CLPWnd(QWidget *parent) :
         "device stream start",
         "device stream stop",
         "device stream period set",
+        "device stream transmission set",
         "device ina reg read"
     });
 
@@ -163,6 +165,7 @@ CLPWnd::CLPWnd(QWidget *parent) :
     connect(ui->BatteryParamsPushb, &QPushButton::clicked, this, &CLPWnd::sigBatParamViewRequested);
 
     connect(ui->samplingPeriodLine,     SIGNAL(returnPressed()),                    this, SLOT(onSamplingPeriodChanged()));
+    connect(ui->transmissionPeriodLine, SIGNAL(returnPressed()),                    this, SLOT(onTransmissionPeriodChanged()));
     connect(ui->streamServerInterfComb, SIGNAL(currentTextChanged(QString)),        this, SLOT(onInterfaceChanged(QString)));
     connect(ui->maxNumOfPacketsLine,    SIGNAL(editingFinished()),                  this, SLOT(onMaxNumberOfBuffersChanged()));
     /* "Samples No" is not supported on the CLP - the control is removed. */
@@ -335,6 +338,12 @@ void CLPWnd::onSamplingPeriodChanged()
     ui->statisticsSamplingPeriodLabe2->setText(time);
     ui->statisticsSamplingTimeLabe2->setText(time);
     emit sigSamplingPeriodChanged(time);
+}
+
+void CLPWnd::onTransmissionPeriodChanged()
+{
+    QString period = ui->transmissionPeriodLine->text();
+    emit sigTransmissionPeriodChanged(period);
 }
 
 void CLPWnd::onSamplesNoChanged()
@@ -841,6 +850,7 @@ void CLPWnd::setDeviceAcqState(device_acq_mode_t aAcqState)
     case DEVICE_ACQ_ACTIVE:
         ui->EPControlEnableCheb->setEnabled(false);
         ui->samplingPeriodLine->setEnabled(false);
+        ui->transmissionPeriodLine->setEnabled(false);
         ui->advanceOptionPusb->setEnabled(false);
         ui->maxNumOfPacketsLine->setEnabled(false);
         ui->ConsolePusb->setEnabled(true);
@@ -859,6 +869,7 @@ void CLPWnd::setDeviceAcqState(device_acq_mode_t aAcqState)
     case DEVICE_ACQ_UNDEFINED:
         ui->EPControlEnableCheb->setEnabled(true);
         ui->samplingPeriodLine->setEnabled(true);
+        ui->transmissionPeriodLine->setEnabled(true);
         ui->advanceOptionPusb->setEnabled(true);
         ui->maxNumOfPacketsLine->setEnabled(true);
         ui->ConsolePusb->setEnabled(true);
@@ -889,6 +900,7 @@ void CLPWnd::setDeviceInterfaceSelectionState(device_interface_selection_state_t
     case DEVICE_INTERFACE_SELECTION_STATE_UNDEFINED:
         ui->EPControlEnableCheb->setEnabled(false);
         ui->samplingPeriodLine->setEnabled(false);
+        ui->transmissionPeriodLine->setEnabled(false);
         ui->advanceOptionPusb->setEnabled(false);
         ui->maxNumOfPacketsLine->setEnabled(false);
         ui->ConsolePusb->setEnabled(false);
@@ -907,6 +919,7 @@ void CLPWnd::setDeviceInterfaceSelectionState(device_interface_selection_state_t
     case DEVICE_INTERFACE_SELECTION_STATE_SELECTED:
         ui->EPControlEnableCheb->setEnabled(true);
         ui->samplingPeriodLine->setEnabled(true);
+        ui->transmissionPeriodLine->setEnabled(true);
         ui->samplesNoLine->setEnabled(true);
         ui->ConsolePusb->setEnabled(true);
         ui->DataStatisticsPushb->setEnabled(true);
@@ -935,6 +948,12 @@ bool CLPWnd::setSamplingPeriod(QString stime)
     ui->samplingPeriodLine->setText(stime);
     ui->statisticsSamplingPeriodLabe2->setText(stime);
     ui->statisticsSamplingTimeLabe2->setText(stime);
+    return true;
+}
+
+bool CLPWnd::setTransmissionPeriod(QString period)
+{
+    ui->transmissionPeriodLine->setText(period);
     return true;
 }
 

@@ -36,6 +36,7 @@ CLPContainer::CLPContainer(QObject *parent,
         connect(deviceWnd, SIGNAL(sigStopAcquisition()),             this, SLOT(onDeviceWndStopAcquisition()));
         connect(deviceWnd, SIGNAL(sigPauseAcquisition()),            this, SLOT(onDeviceWndPauseAcquisition()));
         connect(deviceWnd, SIGNAL(sigSamplingPeriodChanged(QString)),this, SLOT(onDeviceWndSamplingPeriodChanged(QString)));
+        connect(deviceWnd, SIGNAL(sigTransmissionPeriodChanged(QString)),this, SLOT(onDeviceWndTransmissionPeriodChanged(QString)));
         connect(deviceWnd, SIGNAL(sigMaxNumberOfBuffersChanged(uint)),this, SLOT(onDeviceWndMaxNumberOfBuffersChanged(uint)));
         connect(deviceWnd, SIGNAL(sigNewControlMessageRcvd(QString)), this, SLOT(onConsoleWndMessageRcvd(QString)));
         connect(deviceWnd, SIGNAL(sigKeepAliveConfigChanged(bool,int)), this, SLOT(onKeepAliveConfigChanged(bool,int)));
@@ -326,6 +327,19 @@ void CLPContainer::onDeviceWndSamplingPeriodChanged(QString periodMs)
         log->printLogMessage("Sampling period set to " + periodMs + " ms", LOG_MESSAGE_TYPE_INFO);
     else
         log->printLogMessage("Unable to set sampling period (" + periodMs + " ms)", LOG_MESSAGE_TYPE_ERROR);
+}
+
+void CLPContainer::onDeviceWndTransmissionPeriodChanged(QString periodMs)
+{
+    if(device == nullptr) return;
+    if(device->setTransmissionPeriod(periodMs))
+    {
+        log->printLogMessage("Transmission period set to " + periodMs + " ms", LOG_MESSAGE_TYPE_INFO);
+    }
+    else
+    {
+        log->printLogMessage("Unable to set transmission period (" + periodMs + " ms)", LOG_MESSAGE_TYPE_ERROR);
+    }
 }
 
 void CLPContainer::onDeviceWndMaxNumberOfBuffersChanged(unsigned int maxPackets)

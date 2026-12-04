@@ -50,6 +50,7 @@ public slots:
     void    onDeviceWndStopAcquisition();
     void    onDeviceWndPauseAcquisition();
     void    onDeviceWndSamplingPeriodChanged(QString periodMs);
+    void    onDeviceWndTransmissionPeriodChanged(QString periodMs);
     void    onDeviceWndMaxNumberOfBuffersChanged(unsigned int maxPackets);
     void    onConsoleWndMessageRcvd(QString msg);
     void    onDeviceHandleControlMsgResponse(QString msg, bool exeStatus);

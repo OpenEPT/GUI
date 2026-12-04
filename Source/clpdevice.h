@@ -57,6 +57,7 @@ public:
     bool    pauseAcquisition();                     /* device stream stop, keep time axis */
 
     bool    setSamplingPeriod(QString periodMs);    /* device stream period set */
+    bool    setTransmissionPeriod(QString periodMs);/* device stream transmission set */
     void    setMaxNumberOfPackets(unsigned int maxPackets); /* GUI-side: packets per plot update */
     void    setKeepAlive(bool enabled, int periodMs);      /* control-link keep-alive (ping) */
 
