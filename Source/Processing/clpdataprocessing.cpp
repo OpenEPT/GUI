@@ -124,7 +124,7 @@ void CLPDataProcessing::onReadyRead()
             memcpy(&c, p + i * 8 + 4, 4);
 
             accVoltage.append((double)v);
-            accCurrent.append((double)c);
+            accCurrent.append((double)c * 1000.0);  /* A -> mA (the current chart is in mA) */
             accKeys.append(runningKeyMs);           /* time axis in ms */
 
             /* cumulative consumption in mAh: I[A] * dt[ms] / 3600.0 */

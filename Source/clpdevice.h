@@ -5,6 +5,7 @@
 #include <QString>
 #include <QVector>
 #include <QMap>
+#include <QByteArray>
 #include "Links/controllink.h"
 #include "Processing/clpdataprocessing.h"
 #include "Processing/Parameters/deviceparameters.h"
@@ -63,11 +64,20 @@ public:
      * report and populate the parameter store; apply the writable ones. */
     void    acquireConfiguration();
     void    applyConfiguration(QMap<QString, QString> changedFields);
+    bool    storeConfiguration();                   /* device config store (persist to EEPROM) */
+
+    /* On-board AT24CS01 EEPROM (whole-chip access over the "device eeprom"
+     * commands; transferred in hex chunks so it passes the ESP text bridge). */
+    int     eepromSize();                           /* device eeprom size get */
+    bool    readEeprom(QString* hexOut);            /* device eeprom read (loops over offsets) */
+    bool    writeEeprom(const QByteArray& data);    /* device eeprom write (loops over offsets) */
+    bool    formatEeprom();                         /* device eeprom format */
 
 signals:
     void    sigControlLinkConnected();
     void    sigControlLinkDisconnected();
     void    sigNewResponseReceived(QString response, bool executionStatus);
+    void    sigEepromProgress(int percentage, QString status);
 
     void    sigVoltageCurrentSamplesReceived(QVector<double> voltage, QVector<double> current,
                                              QVector<double> voltageKeys, QVector<double> currentKeys);

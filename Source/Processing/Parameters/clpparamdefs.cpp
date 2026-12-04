@@ -216,13 +216,35 @@ QList<Params::Param> defaultParams()
         },
         {
             {
-                "wifiSsid",
-                "WiFi SSID",
-                "SSID of the WiFi network the device is connected to.",
+                "wifiMode",
+                "RF Mode",
+                "Radio mode: AP (the device creates its own network) or T (transmitter: it joins a router). Takes effect on the next restart.",
                 "",
                 DeviceParamDefs::DeviceConfig,
                 DeviceParamDefs::Network,
-                Params::Access::ReadOnly,
+                Params::Access::ReadWrite,
+                Params::Storage::LoadSave,
+                Params::Target::Device,
+                "AP",
+                QVariant(),
+                QVariant(),
+                {"AP", "T"},
+                true,
+                7,
+                Params::Editor::ComboBox
+            },
+            "AP",
+            false
+        },
+        {
+            {
+                "apSsid",
+                "AP SSID",
+                "Access-point network name (device name on WiFi in AP mode).",
+                "",
+                DeviceParamDefs::DeviceConfig,
+                DeviceParamDefs::Network,
+                Params::Access::ReadWrite,
                 Params::Storage::LoadSave,
                 Params::Target::Device,
                 "",
@@ -230,7 +252,70 @@ QList<Params::Param> defaultParams()
                 QVariant(),
                 {},
                 true,
-                7
+                8
+            },
+            "",
+            false
+        },
+        {
+            {
+                "apIp",
+                "AP IP Address",
+                "Access-point IP address (used in AP mode).",
+                "",
+                DeviceParamDefs::DeviceConfig,
+                DeviceParamDefs::Network,
+                Params::Access::ReadWrite,
+                Params::Storage::LoadSave,
+                Params::Target::Device,
+                "192.168.4.1",
+                QVariant(),
+                QVariant(),
+                {},
+                true,
+                9
+            },
+            "192.168.4.1",
+            false
+        },
+        {
+            {
+                "staSsid",
+                "Transmitter SSID",
+                "Network (router) SSID to join in transmitter mode.",
+                "",
+                DeviceParamDefs::DeviceConfig,
+                DeviceParamDefs::Network,
+                Params::Access::ReadWrite,
+                Params::Storage::LoadSave,
+                Params::Target::Device,
+                "",
+                QVariant(),
+                QVariant(),
+                {},
+                true,
+                10
+            },
+            "",
+            false
+        },
+        {
+            {
+                "staPass",
+                "Transmitter Password",
+                "Network (router) password to use in transmitter mode.",
+                "",
+                DeviceParamDefs::DeviceConfig,
+                DeviceParamDefs::Network,
+                Params::Access::ReadWrite,
+                Params::Storage::LoadSave,
+                Params::Target::Device,
+                "",
+                QVariant(),
+                QVariant(),
+                {},
+                true,
+                11
             },
             "",
             false

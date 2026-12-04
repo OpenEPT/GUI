@@ -163,6 +163,75 @@ void CLPDevice::setKeepAlive(bool enabled, int periodMs)
     controlLink->setHeartbeatEnabled(enabled);
 }
 
+int CLPDevice::eepromSize()
+{
+    if(controlLink == NULL) return 0;
+    QString response;
+    if(!controlLink->executeCommand(QString("device eeprom size get"), &response, 1000))
+        return 128;                 /* fallback to the AT24CS01 size */
+    bool ok = false;
+    int size = response.trimmed().toInt(&ok);
+    return ok ? size : 128;
+}
+
+bool CLPDevice::readEeprom(QString* hexOut)
+{
+    if(controlLink == NULL || hexOut == NULL) return false;
+
+    int size = eepromSize();
+    if(size <= 0) return false;
+
+    const int chunk = 32;   /* matches CONTROL_EEPROM_CHUNK_MAX on the device */
+    QString full;
+
+    for(int offset = 0; offset < size; offset += chunk)
+    {
+        int current = (size - offset < chunk) ? (size - offset) : chunk;
+
+        QString command = QString("device eeprom read -offset=%1 -len=%2").arg(offset).arg(current);
+        QString response;
+        if(!controlLink->executeCommand(command, &response, 3000)) return false;
+
+        full += response.trimmed();   /* response is the hex payload */
+        emit sigEepromProgress((offset + current) * 100 / size, "Reading EEPROM...");
+    }
+
+    *hexOut = full;
+    return true;
+}
+
+bool CLPDevice::writeEeprom(const QByteArray& data)
+{
+    if(controlLink == NULL) return false;
+
+    int total = data.size();
+    if(total == 0) return false;
+
+    const int chunk = 32;   /* matches CONTROL_EEPROM_CHUNK_MAX on the device */
+
+    for(int offset = 0; offset < total; offset += chunk)
+    {
+        int current = (total - offset < chunk) ? (total - offset) : chunk;
+        QByteArray part = data.mid(offset, current);
+        QString hex = QString(part.toHex()).toUpper();
+
+        QString command = QString("device eeprom write -offset=%1 -data=%2").arg(offset).arg(hex);
+        QString response;
+        if(!controlLink->executeCommand(command, &response, 3000)) return false;
+
+        emit sigEepromProgress((offset + current) * 100 / total, "Writing EEPROM...");
+    }
+
+    return true;
+}
+
+bool CLPDevice::formatEeprom()
+{
+    if(controlLink == NULL) return false;
+    QString response;
+    return controlLink->executeCommand(QString("device eeprom format"), &response, 5000);
+}
+
 void CLPDevice::acquireConfiguration()
 {
     if(controlLink == NULL) return;
@@ -188,9 +257,25 @@ void CLPDevice::acquireConfiguration()
     if(controlLink->executeCommand(QString("device param shunt get"), &response, 1000))
         m_params->setParamValue("shuntValue", response.trimmed());
 
-    /* WiFi SSID the device is connected to (answered by the ESP). */
+    /* Network / radio configuration (from the STM configuration / EEPROM). */
+    if(controlLink->executeCommand(QString("device wifi mode get"), &response, 1000))
+        m_params->setParamValue("wifiMode", response.trimmed());
+
+    if(controlLink->executeCommand(QString("device wifi apssid get"), &response, 1000))
+        m_params->setParamValue("apSsid", response.trimmed());
+
+    if(controlLink->executeCommand(QString("device wifi apip get"), &response, 1000))
+        m_params->setParamValue("apIp", response.trimmed());
+
     if(controlLink->executeCommand(QString("device wifi ssid get"), &response, 1000))
-        m_params->setParamValue("wifiSsid", response.trimmed());
+        m_params->setParamValue("staSsid", response.trimmed());
+
+    if(controlLink->executeCommand(QString("device wifi pass get"), &response, 1000))
+        m_params->setParamValue("staPass", response.trimmed());
+
+    /* EEPROM (File Storage) size. */
+    if(controlLink->executeCommand(QString("device eeprom size get"), &response, 1000))
+        m_params->setParamValue("bdSize", response.trimmed());
 
     /* Control port is known from the link; stream id from the created stream. */
     m_params->setParamValue("controlPort", QString::number(controlLink->getDeviceIP_Port()));
@@ -200,13 +285,41 @@ void CLPDevice::acquireConfiguration()
 
 void CLPDevice::applyConfiguration(QMap<QString, QString> changedFields)
 {
-    /* Read-only acquire scope: only the device name and the sampling period are
-     * writable; every other CLP setting is reported by the device, not set. */
     if(changedFields.contains("deviceName"))
         setName(changedFields.value("deviceName"));
 
     if(changedFields.contains("samplingPeriod"))
         setSamplingPeriod(changedFields.value("samplingPeriod"));
+
+    if(controlLink == NULL) return;
+
+    /* Network / radio configuration. Each set updates the device RAM value; the
+     * user persists them to the EEPROM with Store (device config store). The
+     * value is quoted so SSIDs/passwords with spaces survive the command parser. */
+    struct { const char* key; const char* cmd; } netFields[] = {
+        { "wifiMode", "device wifi mode set"   },
+        { "apSsid",   "device wifi apssid set" },
+        { "apIp",     "device wifi apip set"   },
+        { "staSsid",  "device wifi ssid set"   },
+        { "staPass",  "device wifi pass set"   },
+    };
+
+    for(unsigned int i = 0; i < sizeof(netFields) / sizeof(netFields[0]); i++)
+    {
+        QString key(netFields[i].key);
+        if(!changedFields.contains(key)) continue;
+
+        QString response;
+        QString command = QString("%1 -value=\"%2\"").arg(netFields[i].cmd, changedFields.value(key));
+        controlLink->executeCommand(command, &response, 1000);
+    }
+}
+
+bool CLPDevice::storeConfiguration()
+{
+    if(controlLink == NULL) return false;
+    QString response;
+    return controlLink->executeCommand(QString("device config store"), &response, 3000);
 }
 
 bool CLPDevice::startAcquisition()

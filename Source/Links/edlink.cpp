@@ -7,15 +7,24 @@
 EDLink::EDLink(QObject *parent)
     : QObject{parent}
 {
-    tcpServer       = nullptr;
-    tcpServerThread = new QThread(this);
-    tcpServerThread->setObjectName("OpenEPT - EP server");
-    connect(tcpServerThread, SIGNAL(started()),this,SLOT(onServerStarted()));
+    tcpServer = nullptr;
 }
 
 void EDLink::startServer()
 {
-    tcpServerThread->start();
+    if(tcpServer != nullptr) return;
+
+    tcpServer = new QTcpServer(this);
+
+    if(!tcpServer->listen(QHostAddress::Any, port))
+    {
+        qDebug() << "EP Link Server Bind failed";
+        delete tcpServer;
+        tcpServer = nullptr;
+        return;
+    }
+
+    connect(tcpServer, SIGNAL(newConnection()), this, SLOT(onNewConnectionAdded()));
 }
 
 void EDLink::stopServer()
@@ -36,12 +45,6 @@ void EDLink::stopServer()
         tcpServer->deleteLater();
         tcpServer = nullptr;
     }
-
-    if(tcpServerThread != nullptr && tcpServerThread->isRunning())
-    {
-        tcpServerThread->quit();
-        tcpServerThread->wait();
-    }
 }
 
 quint16 EDLink::getPort()
@@ -52,18 +55,6 @@ quint16 EDLink::getPort()
 void EDLink::setPort(quint16 portNo)
 {
     port = portNo;
-}
-
-void EDLink::onServerStarted()
-{
-    tcpServer   = new QTcpServer();
-
-    if(!tcpServer->listen(QHostAddress::Any, port))
-    {
-        qDebug()<<"EP Link Server Bind failed";
-    }
-    connect(tcpServer, SIGNAL(newConnection()), this, SLOT(onNewConnectionAdded()));
-
 }
 
 void EDLink::onNewConnectionAdded()

@@ -70,7 +70,7 @@ void ConfigurationWnd::buildKeepAliveGroup(QVBoxLayout *targetLayout, int index)
     QHBoxLayout *kaLayout = new QHBoxLayout(keepAliveGroup);
 
     keepAliveEnableCheck = new QCheckBox("Enabled", keepAliveGroup);
-    keepAliveEnableCheck->setChecked(true);   /* keep-alive is on by default */
+    keepAliveEnableCheck->setChecked(false);  /* keep-alive is OFF by default */
     QLabel *kaPeriodLabel = new QLabel("Send every [ms]:", keepAliveGroup);
     keepAlivePeriodSpin = new QSpinBox(keepAliveGroup);
     keepAlivePeriodSpin->setRange(100, 600000);

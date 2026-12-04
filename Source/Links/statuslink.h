@@ -25,7 +25,6 @@ signals:
     void                    sigNewStatusMessageReceived(QString clientIp, QString message);
 
 public slots:
-    void                    onServerStarted();
     void                    onNewConnectionAdded();
     void                    onReadPendingData();
 
@@ -33,7 +32,6 @@ public slots:
 private:
     QTcpServer              *tcpServer;
     QList<QTcpSocket*>      clientList;
-    QThread                 *tcpServerThread;
     quint16                 portNo;
 };
 

@@ -3,15 +3,27 @@
 StatusLink::StatusLink(QObject *parent)
     : QObject{parent}
 {
-    tcpServer       = nullptr;
-    tcpServerThread = new QThread(this);
-    tcpServerThread->setObjectName("OpenEPT - Status link server");
-    connect(tcpServerThread, SIGNAL(started()),this,SLOT(onServerStarted()));
+    tcpServer = nullptr;
 }
 
 void StatusLink::startServer()
 {
-    tcpServerThread->start();
+    if(tcpServer != nullptr) return;
+
+    tcpServer = new QTcpServer(this);
+
+    if(!tcpServer->listen(QHostAddress::AnyIPv4, portNo))
+    {
+        qDebug() << "Status Link Server bind failed";
+        qDebug() << "Port:" << portNo;
+        qDebug() << "Error:" << tcpServer->serverError();
+        qDebug() << "Error string:" << tcpServer->errorString();
+        delete tcpServer;
+        tcpServer = nullptr;
+        return;
+    }
+
+    connect(tcpServer, SIGNAL(newConnection()), this, SLOT(onNewConnectionAdded()));
 }
 
 void StatusLink::stopServer()
@@ -32,12 +44,6 @@ void StatusLink::stopServer()
         tcpServer->deleteLater();
         tcpServer = nullptr;
     }
-
-    if(tcpServerThread != nullptr && tcpServerThread->isRunning())
-    {
-        tcpServerThread->quit();
-        tcpServerThread->wait();
-    }
 }
 
 void StatusLink::setPort(quint16 aPortNo)
@@ -48,26 +54,6 @@ void StatusLink::setPort(quint16 aPortNo)
 quint16 StatusLink::getPort()
 {
     return portNo;
-}
-
-void StatusLink::onServerStarted()
-{
-    tcpServer   = new QTcpServer();
-
-    const bool listenOk =
-            tcpServer->listen(QHostAddress::AnyIPv4, portNo);
-
-    if(listenOk == false)
-    {
-        qDebug() << "Status Link Server bind failed";
-        qDebug() << "Port:" << portNo;
-        qDebug() << "Error:" << tcpServer->serverError();
-        qDebug() << "Error string:" << tcpServer->errorString();
-
-        return;
-    }
-    connect(tcpServer, SIGNAL(newConnection()), this, SLOT(onNewConnectionAdded()));
-
 }
 
 void StatusLink::onNewConnectionAdded()

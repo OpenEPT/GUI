@@ -5,6 +5,8 @@
 #include <QDockWidget>
 #include <QMap>
 #include <QString>
+#include <QByteArray>
+#include <QTimer>
 #include "clpdevice.h"
 #include "Windows/CLP/clpwnd.h"
 #include "Utility/log.h"
@@ -54,6 +56,13 @@ public slots:
     void    onKeepAliveConfigChanged(bool enabled, int periodMs);
     void    onDeviceWndConfigGet();
     void    onDeviceWndConfigSet(QMap<QString, QString> changedFields);
+    void    onDeviceWndConfigStore();
+    void    onDeviceWndReset();
+    void    onDeviceWndReadEeprom();
+    void    onDeviceWndWriteEeprom(QByteArray content);
+    void    onDeviceWndFormatEeprom();
+    void    onDeviceEepromProgress(int percentage, QString status);
+    void    onDurationTimeout();
 
     void    onDeviceNewVoltageCurrentSamplesReceived(QVector<double> voltage, QVector<double> current,
                                                      QVector<double> voltageKeys, QVector<double> currentKeys);
@@ -69,6 +78,10 @@ private:
     ApplicationParameters*  m_AppParamsRef;
     QDockWidget*            m_dock;
     Log*                    log;
+
+    QTimer*                 durationTimer;   /* ticks every 1 s during acquisition */
+    int                     elapsedTime;     /* acquisition duration in seconds */
+    bool                    acqPaused;       /* true while paused (keeps elapsedTime) */
 };
 
 #endif // CLPCONTAINER_H

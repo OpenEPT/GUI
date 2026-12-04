@@ -118,6 +118,7 @@ CLPWnd::CLPWnd(QWidget *parent) :
     ui->statisticsPacketCounterLabe2->setText(QString::number(0));
     ui->statisticsDropRateProb->setValue(0);
     ui->statisticsSamplingPeriodLabe2->setText(QString::number(1000));
+    ui->statisticsSamplingTimeLabe2->setText(QString::number(1000));
     ui->samplingPeriodLine->setText(QString::number(1000));    /* default sampling period: 1000 ms */
 
 
@@ -332,6 +333,7 @@ void CLPWnd::onSamplingPeriodChanged()
     QString time = ui->samplingPeriodLine->text();
     m_param->setParamValue("samplingPeriod", time);
     ui->statisticsSamplingPeriodLabe2->setText(time);
+    ui->statisticsSamplingTimeLabe2->setText(time);
     emit sigSamplingPeriodChanged(time);
 }
 
@@ -932,6 +934,7 @@ bool CLPWnd::setSamplingPeriod(QString stime)
     configurationWnd->setParamValue("samplingPeriod", stime);
     ui->samplingPeriodLine->setText(stime);
     ui->statisticsSamplingPeriodLabe2->setText(stime);
+    ui->statisticsSamplingTimeLabe2->setText(stime);
     return true;
 }
 

@@ -133,6 +133,12 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
     /* Create control link and try to access device*/
     ControlLink* tmpControlLink = new ControlLink();
 
+    /* CLP keep-alive (device ping) is OFF by default; the user turns it on in the
+     * advance-options KeepAlive group. Disable it before the link is established
+     * so no ping is sent until requested. */
+    if(aDeviceType == ADD_DEVICE_TYPE_CLP)
+        tmpControlLink->setHeartbeatEnabled(false);
+
     /* Try to establish connection with device. A Charger connects over a
      * serial port (its name arrives in aIpAddress); EPP connects over TCP/IP. */
     control_link_status_t linkStatus;
@@ -397,10 +403,11 @@ void OpenEPT::onDeviceContainerDeviceWndClosed(DeviceContainer *container)
         if(actionList[i]->text() == name)
         {
             connectedDevicesMenu->removeAction(actionList[i]);
-            deviceList.removeAt(i);
             break;
         }
     }
+
+    deviceList.removeOne(container);
 
 
     /* ===== CLOSE UI ===== */

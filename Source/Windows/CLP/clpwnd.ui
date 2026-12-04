@@ -131,7 +131,7 @@
                   </font>
                  </property>
                  <property name="text">
-                  <string>Sampling Period [us]</string>
+                  <string>Sampling Period [ms]</string>
                  </property>
                 </widget>
                </item>
@@ -1869,7 +1869,7 @@
               </font>
              </property>
              <property name="text">
-              <string>Sampling period [us]</string>
+              <string>Sampling period [ms]</string>
              </property>
             </widget>
            </item>
