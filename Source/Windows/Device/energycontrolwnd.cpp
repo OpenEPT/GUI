@@ -24,6 +24,9 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
     chdischCycleSteps[1].state = ChDschUnknown;
     chdischCycleSteps[2].state = ChDschUnknown;
     chdischCycleSteps[3].state = ChDschUnknown;
+    chdischInitEnabled = false;
+    chdischInitActive = false;
+    chdischInitState = ChDschUnknown;
 
     uVoltage = false;
     oVoltage = false;
@@ -459,6 +462,8 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
     paramRightLayout->addLayout(createSectionHeader("Energy Control"));
     QStringList radioNames = {"Discharge", "Charge"};
     paramRightLayout->addLayout(createRadioButtonRow("Start with", 2, radioNames, chdischDirectionGroups));
+    paramRightLayout->addLayout(createCheckButtonRow("Init Step", chdischCheckBox));
+    chdischCheckBox["Init Step"]->setToolTip("Optional uncounted initialization step that drives the battery to the start of the chosen direction (full for Charge, under-voltage for Discharge) before the counted cycles begin");
     paramRightLayout->addLayout(createCheckButtonRow("Write To File", chdischCheckBox));
     paramRightLayout->addLayout(createCheckButtonRow("Charge Markers", chdischCheckBox));
     chdischCheckBox["Charge Markers"]->setToolTip("Place Charge Start / Charge End markers and report the mAh charged into the battery between them");
@@ -471,6 +476,8 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
             this, &EnergyControlWnd::onChdischDirectionChanged);
     connect(chdischCheckBox["Write To File"], &QCheckBox::toggled,
             this, &EnergyControlWnd::onChDschWriteToFileToogled);
+    connect(chdischCheckBox["Init Step"], &QCheckBox::toggled,
+            this, &EnergyControlWnd::onChdischInitToggled);
 
     // --- Combine left + right ---
     paramAndRadioRowLayout->addLayout(paramLeftLayout);
@@ -961,6 +968,23 @@ QHBoxLayout* EnergyControlWnd::createCycleDirectionStatusRow()
     const int totalElements = 4 + 3; // 4 labels + 3 arrows
     const int elementMinWidth = totalTargetWidth / totalElements;
 
+    /* Optional, uncounted Init step shown before the counted cycle. */
+    chdischInitLabel = new QLabel("Init", this);
+    chdischInitLabel->setFixedHeight(ENTRY_ROW_HEIGHT);
+    chdischInitLabel->setMinimumWidth(elementMinWidth);
+    chdischInitLabel->setAlignment(Qt::AlignCenter);
+    chdischInitLabel->setFrameShape(QFrame::StyledPanel);
+    layout->addWidget(chdischInitLabel);
+
+    chdischInitArrow = new QLabel("→", this);
+    chdischInitArrow->setFixedHeight(ENTRY_ROW_HEIGHT);
+    chdischInitArrow->setMinimumWidth(elementMinWidth);
+    chdischInitArrow->setAlignment(Qt::AlignCenter);
+    layout->addWidget(chdischInitArrow);
+
+    chdischInitLabel->setVisible(false);
+    chdischInitArrow->setVisible(false);
+
     for (int i = 1; i <= 4; ++i) {
         QString labelKey = QString("Step %1").arg(i);
         QLabel *label = new QLabel("?", this);
@@ -1055,6 +1079,9 @@ void EnergyControlWnd::chdischResetCycles()
     chdischCycleSteps[2].status= StepUnknown;
     chdischCycleSteps[3].status= StepUnknown;
     chdischCycleStartStep = chdischCycleSteps[0];
+    chdischCycleStartStep.state = chdischInitState;
+    chdischInitActive = false;
+    chdischUpdateInitLabel(StepUnknown);
 }
 
 void EnergyControlWnd::assignCycleStatusRowDirection(const ChDschCycleStep steps[4])
@@ -1165,6 +1192,28 @@ void EnergyControlWnd::chdischUpdateCycleStatusSteps(const ChDschCycleStep steps
                 break;
         }
     }
+}
+
+void EnergyControlWnd::chdischUpdateInitLabel(StepStatus status)
+{
+    if(chdischInitLabel == nullptr) return;
+
+    QColor bg(192, 192, 192);
+    QColor fg(Qt::black);
+
+    switch(status)
+    {
+    case StepOngoing: bg = QColor(255, 215, 0); fg = Qt::black; break;
+    case StepDone:    bg = QColor(0, 160, 0);   fg = Qt::white; break;
+    case StepUnknown:
+    default:          bg = QColor(192, 192, 192); fg = Qt::black; break;
+    }
+
+    QPalette palette = chdischInitLabel->palette();
+    palette.setColor(QPalette::Window, bg);
+    palette.setColor(QPalette::WindowText, fg);
+    chdischInitLabel->setAutoFillBackground(true);
+    chdischInitLabel->setPalette(palette);
 }
 
 bool EnergyControlWnd::chdischDoneCurrentStep()
@@ -1287,6 +1336,36 @@ void EnergyControlWnd::chdischStartStep()
     }
 }
 
+void EnergyControlWnd::chdischInitDone()
+{
+    QTime now = QTime::currentTime();
+
+    /* Stop the uncounted init action, then launch the counted cycle at step 0
+       (the relax that follows the init). */
+    if(chdischInitState == ChDschCharge)
+    {
+        chdischChargeTimer->stop();
+        chdischTimeEdits["Charge Stop Time"]->setEnabled(true);
+        chdischTimeEdits["Charge Stop Time"]->setTime(now);
+        emit sigChargingCurrentStatusChanged(false);
+    }
+    else if(chdischInitState == ChDschDischarge)
+    {
+        chdischDischargeTimer->stop();
+        chdischTimeEdits["Discharge Stop Time"]->setEnabled(true);
+        chdischTimeEdits["Discharge Stop Time"]->setTime(now);
+        chdischDischargeStop();
+    }
+
+    chdischInitActive = false;
+    chdischUpdateInitLabel(StepDone);
+
+    chdischCurrentStepIndex = 0;
+    chdischStartStep();
+    chdischCycleSteps[chdischCurrentStepIndex].status = StepOngoing;
+    chdischUpdateCycleStatusSteps(chdischCycleSteps);
+}
+
 void EnergyControlWnd::chdischCycleCompleted()
 {
     chdischCyclesDone += 1;
@@ -1343,6 +1422,11 @@ void EnergyControlWnd::underVoltageStatusSet(bool enabled)
         break;
     break;
     case ModeChDisch:
+        if(chdischStartStopStatus && uVoltage && chdischInitActive && chdischInitState == ChDschDischarge)
+        {
+            chdischInitDone();
+            break;
+        }
         if(chdischStartStopStatus && uVoltage && chdischCycleSteps[chdischCurrentStepIndex].state == ChDschDischarge)
         {
             chdischDoneCurrentStep();
@@ -1658,6 +1742,11 @@ void EnergyControlWnd::chargingDone()
         break;
     break;
     case ModeChDisch:
+        if(chdischStartStopStatus && chdischInitActive && chdischInitState == ChDschCharge)
+        {
+            chdischInitDone();
+            break;
+        }
         if(chdischStartStopStatus && chdischCycleSteps[chdischCurrentStepIndex].state == ChDschCharge)
         {
             chdischDoneCurrentStep();
@@ -1829,8 +1918,18 @@ bool EnergyControlWnd::chdischStartStatusSet(bool status, ChDschState state)
             emit sigBatParamProcedureActive(true);
         }
 
-        chdischCycleSteps[chdischCurrentStepIndex].status = StepOngoing;
-        chdischUpdateCycleStatusSteps(chdischCycleSteps);
+        if(chdischInitEnabled)
+        {
+            chdischInitActive = true;
+            chdischUpdateInitLabel(StepOngoing);
+            chdischUpdateCycleStatusSteps(chdischCycleSteps);
+        }
+        else
+        {
+            chdischInitActive = false;
+            chdischCycleSteps[chdischCurrentStepIndex].status = StepOngoing;
+            chdischUpdateCycleStatusSteps(chdischCycleSteps);
+        }
     }
     else
     {
@@ -1883,6 +1982,9 @@ bool EnergyControlWnd::chdischStartStatusSet(bool status, ChDschState state)
             chdischCycleSteps[chdischCurrentStepIndex].status = StepDone;
             chdischUpdateCycleStatusSteps(chdischCycleSteps);
         }
+
+        chdischInitActive = false;
+        chdischUpdateInitLabel(StepUnknown);
 
     }
     return true;
@@ -3145,30 +3247,52 @@ void EnergyControlWnd::onChdischDirectionChanged()
         return;
 
     QString selectedText = selected->text();
+
+    ChDschState dir, dirRelax, opp, oppRelax;
     if(selectedText == "Charge")
     {
-        chdischCycleSteps[0].state = ChDschCharge;
-        chdischCycleSteps[0].status= StepUnknown;
-        chdischCycleSteps[1].state = ChDschChargeRelax;
-        chdischCycleSteps[1].status= StepUnknown;
-        chdischCycleSteps[2].state = ChDschDischarge;
-        chdischCycleSteps[2].status= StepUnknown;
-        chdischCycleSteps[3].state = ChDschDischargeRelax;
-        chdischCycleSteps[3].status= StepUnknown;
+        dir = ChDschCharge;      dirRelax = ChDschChargeRelax;
+        opp = ChDschDischarge;   oppRelax = ChDschDischargeRelax;
     }
-    if(selectedText == "Discharge")
+    else
     {
-        chdischCycleSteps[0].state = ChDschDischarge;
-        chdischCycleSteps[0].status= StepUnknown;
-        chdischCycleSteps[1].state = ChDschDischargeRelax;
-        chdischCycleSteps[1].status= StepUnknown;
-        chdischCycleSteps[2].state = ChDschCharge;
-        chdischCycleSteps[2].status= StepUnknown;
-        chdischCycleSteps[3].state = ChDschChargeRelax;
-        chdischCycleSteps[3].status= StepUnknown;
+        dir = ChDschDischarge;   dirRelax = ChDschDischargeRelax;
+        opp = ChDschCharge;      oppRelax = ChDschChargeRelax;
     }
+
+    if(chdischInitEnabled)
+    {
+        /* Init performs 'dir' (uncounted) to bring the battery to the extreme.
+           The counted cycle then starts at the relax that follows it. */
+        chdischCycleSteps[0].state = dirRelax;
+        chdischCycleSteps[1].state = opp;
+        chdischCycleSteps[2].state = oppRelax;
+        chdischCycleSteps[3].state = dir;
+    }
+    else
+    {
+        chdischCycleSteps[0].state = dir;
+        chdischCycleSteps[1].state = dirRelax;
+        chdischCycleSteps[2].state = opp;
+        chdischCycleSteps[3].state = oppRelax;
+    }
+    for(int i = 0; i < 4; i++) chdischCycleSteps[i].status = StepUnknown;
+
+    chdischInitState = dir;
+
     assignCycleStatusRowDirection(chdischCycleSteps);
     chdischCycleStartStep = chdischCycleSteps[0];
+    chdischCycleStartStep.state = dir;
+
+    if(chdischInitLabel) chdischInitLabel->setVisible(chdischInitEnabled);
+    if(chdischInitArrow) chdischInitArrow->setVisible(chdischInitEnabled);
+    chdischUpdateInitLabel(StepUnknown);
+}
+
+void EnergyControlWnd::onChdischInitToggled(bool enabled)
+{
+    chdischInitEnabled = enabled;
+    onChdischDirectionChanged();
 }
 
 void EnergyControlWnd::onChDschConfigSet()
@@ -3178,6 +3302,11 @@ void EnergyControlWnd::onChDschConfigSet()
 
 void EnergyControlWnd::onChDschNextStep()
 {
+    if(chdischInitActive)
+    {
+        chdischInitDone();
+        return;
+    }
     chdischDoneCurrentStep();
     chdischMoveToNextStep();
 }

@@ -213,6 +213,7 @@ private slots:
     void onChDschChargingTimerTimeout();
     void onChDschDischargeTimerTimeout();
     void onChdischDirectionChanged();
+    void onChdischInitToggled(bool enabled);
     void onChDschProfileChanged(const QString &profile);
     void onChDschConfigSet();
     void onChDschNextStep();
@@ -320,6 +321,11 @@ private:
     bool         chdischStartStopStatus;
     ChDschCycleStep chdischCycleStartStep;
     ChDschCycleStep chdischCycleSteps[4];
+    bool         chdischInitEnabled;
+    bool         chdischInitActive;
+    ChDschState  chdischInitState;
+    QLabel*      chdischInitLabel = nullptr;
+    QLabel*      chdischInitArrow = nullptr;
     QMap<QString, QLabel*> chdischCycleDirectionLabels;
     QTimer*      chdischChargeTimer;
     QTimer*      chdischDischargeTimer;
@@ -382,6 +388,8 @@ private:
     void         chdischRefreshLibraryCombo();
     bool         chdischMoveToNextStep();
     void         chdischStartStep();
+    void         chdischInitDone();
+    void         chdischUpdateInitLabel(StepStatus status);
     void         chdischCycleCompleted();
 
 };
