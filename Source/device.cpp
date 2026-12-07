@@ -2,6 +2,7 @@
 #include "stdio.h"
 #include "device.h"
 #include <QtMath>
+#include <QDateTime>
 
 Device::Device(QObject *parent, ApplicationParameters* params, unsigned int deviceID)
     : QObject{parent}
@@ -15,6 +16,10 @@ Device::Device(QObject *parent, ApplicationParameters* params, unsigned int devi
     samplingPeriod          = (double)DEVICE_ADC_DEFAULT_SAMPLING_PERIOD;
     controlLink             = NULL;
     streamLink              = NULL;
+    statusLink              = NULL;
+    statusKeepaliveWatchdog = new QTimer(this);
+    statusKeepaliveWatchdog->setInterval(45000);
+    connect(statusKeepaliveWatchdog, &QTimer::timeout, this, &Device::onStatusKeepaliveTimeout);
     energyPointLink         = NULL;
     dataProcessing          = new DataProcessing();
     energyPointProcessing   = new EPProcessing();
@@ -28,7 +33,37 @@ Device::Device(QObject *parent, ApplicationParameters* params, unsigned int devi
 
 Device::~Device()
 {
-    delete controlLink;
+    if(streamLink != NULL)
+    {
+        streamLink->disable();
+        delete streamLink;
+        streamLink = NULL;
+    }
+    if(statusLink != NULL)
+    {
+        statusLink->stopServer();
+        delete statusLink;
+        statusLink = NULL;
+    }
+    if(energyPointLink != NULL)
+    {
+        energyPointLink->stopServer();
+        delete energyPointLink;
+        energyPointLink = NULL;
+    }
+    if(controlLink != NULL)
+    {
+        delete controlLink;
+        controlLink = NULL;
+    }
+}
+
+void Device::closeConnection()
+{
+    if(controlLink != NULL)
+    {
+        controlLink->sendConnectionClose(1000);
+    }
 }
 
 DeviceParameters *Device::parameters() const
@@ -41,6 +76,7 @@ bool Device::acquisitionStart()
     QString response;
     int streamID = m_params->getParamVariant("streamId").toInt();
     syncSamplesNoFromParameters();
+    if(streamLink == NULL) return false;
     streamLink->flush();
     if(adc == DEVICE_ADC_UNKNOWN) return false;
     QString command = "device stream start -sid=" + QString::number(streamID) + " -adc=" + QString::number(adc-1);
@@ -80,6 +116,11 @@ bool Device::acquisitionPause()
 
 bool Device::setName(QString aNewDeviceName)
 {
+    QString response;
+    QString command = "device setname -value=\"" + aNewDeviceName + "\"";
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    if(response != "OK") return false;
     m_params->setParamValue("deviceName", aNewDeviceName);
     return true;
 }
@@ -87,6 +128,17 @@ bool Device::setName(QString aNewDeviceName)
 bool Device::getName(QString *aDeviceName)
 {
     *aDeviceName = m_params->getParamValue("deviceName");
+    return true;
+}
+
+bool Device::getDeviceNameFromDevice()
+{
+    if(controlLink == NULL) return false;
+    QString name;
+    if(!controlLink->getDeviceName(&name)) return false;
+    name = name.trimmed();
+    if(name.isEmpty()) return false;
+    m_params->setParamValue("deviceName", name);
     return true;
 }
 
@@ -108,30 +160,37 @@ bool Device::createStreamLink(QString ip, int* id)
     quint16 port = m_AppParams->getParamValue("streamServiceBasePort").toUShort() + deviceIDDynamic;
     QString command = "device stream create -ip=" + ip +  " -port=" + QString::number(port);
     if(controlLink == NULL) return false;
+    streamInterfaceIp = ip;
 
     /* Prepare stream server */
+    if(streamLink != NULL)
+    {
+        streamLink->disable();
+        delete streamLink;
+        streamLink = NULL;
+    }
     streamLink = new StreamLink();
     streamLink->setPort(port);
     streamLink->enable();
 
     QObject::connect(streamLink, &StreamLink::sigNewSamplesBufferReceived, dataProcessing, &DataProcessing::onNewSampleBufferReceived, Qt::QueuedConnection);
     connect(dataProcessing, SIGNAL(sigNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)),
-            this, SLOT(onNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)));
+            this, SLOT(onNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)), Qt::UniqueConnection);
 
     connect(dataProcessing, SIGNAL(sigNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)),
-            this, SLOT(onNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)));
+            this, SLOT(onNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)), Qt::UniqueConnection);
 
-    connect(dataProcessing, SIGNAL(sigSamplesBufferReceiveStatistics(double,uint,uint,uint,unsigned short)), this, SLOT(onNewSamplesBuffersProcessingStatistics(double,uint,uint,uint,unsigned short)));
+    connect(dataProcessing, SIGNAL(sigSamplesBufferReceiveStatistics(double,uint,uint,uint,unsigned short)), this, SLOT(onNewSamplesBuffersProcessingStatistics(double,uint,uint,uint,unsigned short)), Qt::UniqueConnection);
 
-    connect(dataProcessing, SIGNAL(sigEBP(QVector<double>,QVector<double>)), this, SLOT(onNewEBP(QVector<double>,QVector<double>)));
+    connect(dataProcessing, SIGNAL(sigEBP(QVector<double>,QVector<double>)), this, SLOT(onNewEBP(QVector<double>,QVector<double>)), Qt::UniqueConnection);
 
     connect(dataProcessing, SIGNAL(sigSignalStatistics(dataprocessing_dev_info_t,dataprocessing_dev_info_t,dataprocessing_dev_info_t)),
-            this, SLOT(onNewStatisticsReceived(dataprocessing_dev_info_t,dataprocessing_dev_info_t,dataprocessing_dev_info_t)));
+            this, SLOT(onNewStatisticsReceived(dataprocessing_dev_info_t,dataprocessing_dev_info_t,dataprocessing_dev_info_t)), Qt::UniqueConnection);
 
-    connect(dataProcessing, SIGNAL(sigAverageValues(double, double)), chargingAnalysis, SLOT(onAddData(double, double)));
+    connect(dataProcessing, SIGNAL(sigAverageValues(double, double)), chargingAnalysis, SLOT(onAddData(double, double)), Qt::UniqueConnection);
 
     connect(chargingAnalysis, SIGNAL(sigChargingStatusChanged(charginganalysis_status_t)),
-            this, SLOT(onChargingStatusChanged(charginganalysis_status_t)));
+            this, SLOT(onChargingStatusChanged(charginganalysis_status_t)), Qt::UniqueConnection);
 
     /*  */
     if(!controlLink->executeCommand(command, &response, 3000)) return false;
@@ -144,6 +203,24 @@ bool Device::createStreamLink(QString ip, int* id)
     return true;
 }
 
+bool Device::isStreamLinkConfigured()
+{
+    return !streamInterfaceIp.isEmpty();
+}
+
+bool Device::recreateStreamLink()
+{
+    if(streamInterfaceIp.isEmpty()) return false;
+    int streamID = -1;
+    return createStreamLink(streamInterfaceIp, &streamID);
+}
+
+bool Device::reestablishStatusLink()
+{
+    if(streamInterfaceIp.isEmpty()) return false;
+    return establishStatusLink(streamInterfaceIp);
+}
+
 bool Device::establishStatusLink(QString ip)
 {
     QString response;
@@ -152,11 +229,13 @@ bool Device::establishStatusLink(QString ip)
     QString command = "device slink create -ip=" + ip +  " -port=" + port;
 
     if(controlLink == NULL) return false;
-    if(!controlLink->executeCommand(command, &response, 5000))
+    if(!controlLink->executeCommand(command, &response, 10000))
     {
         m_params->setParamInitialized("statusLinkPort",false);
         return false;
     }
+
+    if(statusKeepaliveWatchdog) statusKeepaliveWatchdog->start();
 
     return true;
 }
@@ -352,7 +431,7 @@ bool Device::setSamplesNo(unsigned int aSamplesNo)
     if(!controlLink->executeCommand(command, &response, 1000)) return false;
     //Parse response
     samplesNo = aSamplesNo;
-    streamLink->setPacketSize(aSamplesNo*2);
+    if(streamLink != NULL) streamLink->setPacketSize(aSamplesNo*2);
     dataProcessing->setSamplesNo(aSamplesNo);
     energyPointProcessing->setSamplesNo(aSamplesNo);
     m_params->setParamValue("streamPacketSize", QString::number(aSamplesNo));
@@ -954,6 +1033,75 @@ bool Device::getMAC()
     return true;
 }
 
+bool Device::setDeviceIp(QString value)
+{
+    QString response;
+    QString command = "device ipinfo ip set -value=" + value;
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    if(response != "OK") return false;
+    m_params->setParamValue("deviceIp", value);
+    return true;
+}
+
+bool Device::getDeviceIp()
+{
+    QString response;
+    QString command = "device ipinfo ip get";
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    QString value = response.trimmed();
+    if(value.isEmpty()) return false;
+    m_params->setParamValue("deviceIp", value);
+    return true;
+}
+
+bool Device::setDeviceNetmask(QString value)
+{
+    QString response;
+    QString command = "device ipinfo netmask set -value=" + value;
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    if(response != "OK") return false;
+    m_params->setParamValue("deviceNetmask", value);
+    return true;
+}
+
+bool Device::getDeviceNetmask()
+{
+    QString response;
+    QString command = "device ipinfo netmask get";
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    QString value = response.trimmed();
+    if(value.isEmpty()) return false;
+    m_params->setParamValue("deviceNetmask", value);
+    return true;
+}
+
+bool Device::setDeviceGateway(QString value)
+{
+    QString response;
+    QString command = "device ipinfo gateway set -value=" + value;
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    if(response != "OK") return false;
+    m_params->setParamValue("deviceGateway", value);
+    return true;
+}
+
+bool Device::getDeviceGateway()
+{
+    QString response;
+    QString command = "device ipinfo gateway get";
+    if(controlLink == NULL) return false;
+    if(!controlLink->executeCommand(command, &response, 1000)) return false;
+    QString value = response.trimmed();
+    if(value.isEmpty()) return false;
+    m_params->setParamValue("deviceGateway", value);
+    return true;
+}
+
 bool Device::getHWSerial()
 {
     QString response;
@@ -1357,7 +1505,11 @@ double Device::obtainSamplingTime()
 bool Device::acquireDeviceConfiguration(device_adc_t aAdc)
 {
     adc = aAdc;
+    getDeviceNameFromDevice();
     getMAC();
+    getDeviceIp();
+    getDeviceNetmask();
+    getDeviceGateway();
     getHWSerial();
     getSWSerial();
     getSamplingPeriod();
@@ -1964,6 +2116,7 @@ bool Device::getUVoltageStatus(bool *status)
 {
     QString response;
     QString command = "device uvoltage state get";
+    if(controlLink == NULL) return false;
     if(!controlLink->executeCommand(command, &response, 1000)) return false;
     //Parse response
     uvoltage = response.toDouble();
@@ -1976,6 +2129,7 @@ bool Device::getOVoltageStatus(bool *status)
 {
     QString response;
     QString command = "device ovoltage state get";
+    if(controlLink == NULL) return false;
     if(!controlLink->executeCommand(command, &response, 1000)) return false;
     //Parse response
     ovoltage = response.toDouble();
@@ -1988,6 +2142,7 @@ bool Device::getOCurrentStatus(bool *status)
 {
     QString response;
     QString command = "device ocurrent state get";
+    if(controlLink == NULL) return false;
     if(!controlLink->executeCommand(command, &response, 1000)) return false;
     //Parse response
     ocurrent = response.toDouble();
@@ -2003,6 +2158,20 @@ void Device::onControlLinkConnected()
 
 void Device::onControlLinkDisconnected()
 {
+    if(streamLink != NULL)
+    {
+        streamLink->disable();
+        delete streamLink;
+        streamLink = NULL;
+    }
+
+    if(dataProcessing->getAcquisitionStatus() == DATAPROCESSING_ACQUISITION_STATUS_ACTIVE)
+    {
+        dataProcessing->setAcquisitionStatus(DATAPROCESSING_ACQUISITION_STATUS_INACTIVE);
+        chargingAnalysis->clear();
+        emit sigAcqusitionStopped();
+    }
+
     emit sigControlLinkDisconnected();
 }
 
@@ -2011,12 +2180,37 @@ void Device::onStatusLinkNewDeviceAdded(QString aDeviceIP)
     emit sigStatusLinkNewDeviceAdded(aDeviceIP);
 }
 
+void Device::onStatusKeepaliveTimeout()
+{
+    /* No status-link traffic (incl. keepalive) within the watchdog window.
+       Report only once per down episode to avoid flooding the log over long
+       (multi-day) outages; recovery is announced from onStatusLinkNewMessageReceived. */
+    if(statusKeepaliveStaleReported) return;
+    statusKeepaliveStaleReported = true;
+    emit sigStatusLinkStale();
+}
+
 void Device::onStatusLinkNewMessageReceived(QString aDeviceIP, QString aMessage)
 {
+    /* Any traffic on the status link proves it is alive -> re-arm the watchdog
+       and, if we had reported it stale, announce recovery once. */
+    if(statusKeepaliveWatchdog) statusKeepaliveWatchdog->start();
+    if(statusKeepaliveStaleReported)
+    {
+        statusKeepaliveStaleReported = false;
+        emit sigStatusLinkRecovered();
+    }
+
     QStringList messages = aMessage.split("\r\n", Qt::SkipEmptyParts);
 
     for (const QString &message : messages)
     {
+        /* Firmware status-link keepalive probe - silently ignored. It still
+           re-armed the watchdog (at the top of this function), so a healthy
+           link produces no log; only a stale/lost link is reported. */
+        if (message.contains("__ka__"))
+            continue;
+
         if (!message.isEmpty() && message[0] == 1)  // First character '1'
         {
             QString content = message.mid(1).trimmed();  // Skip first character and trim

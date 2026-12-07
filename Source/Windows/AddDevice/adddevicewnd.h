@@ -11,7 +11,8 @@ class AddDeviceWnd;
  * field of sigAddDevice carries the serial port name (e.g. /dev/ttyACM0). */
 typedef enum{
     ADD_DEVICE_TYPE_EPP     = 0,
-    ADD_DEVICE_TYPE_CHARGER = 1
+    ADD_DEVICE_TYPE_CHARGER = 1,
+    ADD_DEVICE_TYPE_CLP     = 2
 }add_device_type_t;
 
 class AddDeviceWnd : public QWidget

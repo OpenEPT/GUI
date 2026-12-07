@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include "Links/controllink.h"
 #include "Links/statuslink.h"
 #include "Links/streamlink.h"
@@ -94,10 +95,15 @@ public:
     bool        acquisitionPause();
     bool        setName(QString aNewDeviceName);
     bool        getName(QString* aDeviceName);
+    bool        getDeviceNameFromDevice();
     void        controlLinkAssign(ControlLink* link);
     bool        establishStatusLink(QString ip);
     void        controlLinkReconnect();
     bool        createStreamLink(QString ip, int* id);
+    bool        recreateStreamLink();
+    bool        reestablishStatusLink();
+    bool        isStreamLinkConfigured();
+    void        closeConnection();
     void        epLinkServerCreate();
     void        statusLinkServerCreate();
     bool        establishEPLink(QString ip);
@@ -126,6 +132,12 @@ public:
     bool        getShuntParam();
 
     bool        getMAC();
+    bool        setDeviceIp(QString value);
+    bool        getDeviceIp();
+    bool        setDeviceNetmask(QString value);
+    bool        getDeviceNetmask();
+    bool        setDeviceGateway(QString value);
+    bool        getDeviceGateway();
     bool        getHWSerial();
     bool        getSWSerial();
 
@@ -215,6 +227,8 @@ signals:
     void        sigControlLinkDisconnected();
     void        sigStatusLinkNewDeviceAdded(QString aDeviceIP);
     void        sigStatusLinkNewMessageReceived(QString aDeviceIP, QString aMessage);
+    void        sigStatusLinkStale();
+    void        sigStatusLinkRecovered();
     void        sigNewResponseReceived(QString response, bool executionStatus);
 
     void        sigResolutionObtained(QString resolution);
@@ -286,6 +300,7 @@ public slots:
 private slots:
     void        onStatusLinkNewDeviceAdded(QString aDeviceIP);
     void        onStatusLinkNewMessageReceived(QString aDeviceIP, QString aMessage);
+    void        onStatusKeepaliveTimeout();
     void        onEPLinkNewDeviceAdded(QString aDeviceIP);
     void        onEPLinkNewMessageReceived(QString aDeviceIP, QString aMessage);
     void        onNewVoltageCurrentSamplesReceived(QVector<double> voltage, QVector<double> current, QVector<double> voltageKeys, QVector<double> currentKeys);
@@ -313,6 +328,9 @@ private:
     ControlLink*                    controlLink;
     StatusLink*                     statusLink;
     StreamLink*                     streamLink;
+    QString                         streamInterfaceIp;
+    QTimer*                         statusKeepaliveWatchdog = nullptr;
+    bool                            statusKeepaliveStaleReported = false;
     EDLink*                         energyPointLink;
     DataProcessing*                 dataProcessing;
     ChargingAnalysis*               chargingAnalysis;

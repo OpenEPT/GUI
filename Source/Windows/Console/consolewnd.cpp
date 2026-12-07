@@ -112,6 +112,17 @@ ConsoleWnd::ConsoleWnd(QWidget *parent) :
     isBatchSending = false;
 
 }
+
+void ConsoleWnd::setCommandList(const QStringList &commands)
+{
+    if(completer)
+    {
+        completer->deleteLater();
+        completer = nullptr;
+    }
+    completer = new QCompleter(commands, this);
+    ui->controlSendLine->setCompleter(completer);
+}
 ConsoleWnd::~ConsoleWnd()
 {
     delete ui;

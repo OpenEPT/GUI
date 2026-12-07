@@ -86,6 +86,7 @@ OpenEPT::OpenEPT(QString aWorkspacePath, QWidget *parent)
 
 void OpenEPT::closeEvent(QCloseEvent *event)
 {
+    appClosing = true;
     for(int i = 0; i < deviceList.size(); i++)
     {
         if(deviceList[i]->getDeviceWnd())
@@ -132,6 +133,12 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
     /* Create control link and try to access device*/
     ControlLink* tmpControlLink = new ControlLink();
 
+    /* CLP keep-alive (device ping) is OFF by default; the user turns it on in the
+     * advance-options KeepAlive group. Disable it before the link is established
+     * so no ping is sent until requested. */
+    if(aDeviceType == ADD_DEVICE_TYPE_CLP)
+        tmpControlLink->setHeartbeatEnabled(false);
+
     /* Try to establish connection with device. A Charger connects over a
      * serial port (its name arrives in aIpAddress); EPP connects over TCP/IP. */
     control_link_status_t linkStatus;
@@ -146,12 +153,69 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
         return false;
     }
 
+    /* A CLP speaks the plain-text protocol over TCP (via the ESP bridge), not
+     * the EPP binary 0xA5 framing. Select it before the first command. */
+    if(aDeviceType == ADD_DEVICE_TYPE_CLP)
+        tmpControlLink->setProtocol(CONTROL_LINK_PROTOCOL_CLP);
+
     if(!tmpControlLink->getDeviceName(&deviceName))
     {
         delete tmpControlLink;
         return false;
     }
 
+
+    /* A CLP device uses its own, separate class set (CLPDevice/CLPWnd/
+     * CLPContainer). It connects over TCP like an EPP and is identified the
+     * same way (its name arrives from "device hello"), but it has far fewer
+     * controls (no load control, battery params or sampling-period settings). */
+    if(aDeviceType == ADD_DEVICE_TYPE_CLP)
+    {
+        CLPDevice *tmpCLPDevice = new CLPDevice(0, m_AppParam, connectedDeviceNumber++);
+        tmpCLPDevice->controlLinkAssign(tmpControlLink);
+
+        CLPWnd *tmpCLPWnd = new CLPWnd(0);
+        tmpCLPWnd->setWindowTitle(deviceName);
+        tmpCLPWnd->setDeviceNetworkState(DEVICE_STATE_CONNECTED);
+        tmpCLPWnd->setDeviceInterfaceSelectionState(DEVICE_INTERFACE_SELECTION_STATE_UNDEFINED);
+        tmpCLPWnd->setParameters(tmpCLPDevice->parameters());
+
+        QDockWidget *dock = new QDockWidget(deviceName, this);
+
+        CLPContainer *tmpCLPContainer = new CLPContainer(NULL, tmpCLPWnd, tmpCLPDevice, m_AppParam, dock);
+        connect(tmpCLPContainer, SIGNAL(sigDeviceClosed(CLPContainer*)), this, SLOT(onCLPContainerDeviceWndClosed(CLPContainer*)));
+
+        QAction* tmpDeviceAction = new QAction(deviceName);
+        connectedDevicesMenu->addAction(tmpDeviceAction);
+
+        dock->setObjectName("DeviceDock_" + QString::number(connectedDeviceNumber));
+        dock->setWidget(tmpCLPWnd);
+        dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+        dock->setFeatures(QDockWidget::DockWidgetMovable |
+                          QDockWidget::DockWidgetFloatable |
+                          QDockWidget::DockWidgetClosable);
+        addDockWidget(Qt::TopDockWidgetArea, dock);
+        dock->installEventFilter(this);
+
+        QList<QDockWidget*> clpDocks = findChildren<QDockWidget*>();
+        for(QDockWidget *existingDock : clpDocks)
+        {
+            if(existingDock != dock &&
+               existingDock->objectName().startsWith("DeviceDock_"))
+            {
+                tabifyDockWidget(existingDock, dock);
+                break;
+            }
+        }
+
+        dock->show();
+        dock->raise();
+
+        clpList.append(tmpCLPContainer);
+
+        setTheme();
+        return true;
+    }
 
     /* Create device */
     Device  *tmpDevice = new Device(0, m_AppParam, connectedDeviceNumber++);
@@ -174,6 +238,10 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
                           QDockWidget::DockWidgetClosable);
         addDockWidget(Qt::TopDockWidgetArea, dock);
 
+        dock->installEventFilter(this);
+
+        /* Same as other devices: opens as a tab, can be dragged out into a
+           separate floating window and returned to a tab. */
         QList<QDockWidget*> existing = findChildren<QDockWidget*>();
         for(QDockWidget *existingDock : existing)
         {
@@ -226,8 +294,12 @@ bool OpenEPT::addNewDevice(QString aIpAddress, QString aPort, int aDeviceType)
 
     addDockWidget(Qt::TopDockWidgetArea, dock);
 
-    QList<QDockWidget*> docks = findChildren<QDockWidget*>();
+    dock->installEventFilter(this);
 
+    /* By default a device opens as a tab alongside the others. It can be
+       dragged out into a separate floating window, and returned to a tab by
+       dragging it back (or by maximizing the floating window). */
+    QList<QDockWidget*> docks = findChildren<QDockWidget*>();
     for(QDockWidget *existingDock : docks)
     {
         if(existingDock != dock &&
@@ -253,6 +325,70 @@ void OpenEPT::setTheme()
     //setStyleSheet("color:white;background-color:#404241;border-color:#404241");
 }
 
+bool OpenEPT::eventFilter(QObject *watched, QEvent *event)
+{
+    if(event->type() == QEvent::Close && !appClosing)
+    {
+        for(int i = 0; i < deviceList.size(); i++)
+        {
+            if(deviceList[i]->getDock() == watched)
+            {
+                DeviceContainer* container = deviceList[i];
+                QMetaObject::invokeMethod(this, [this, container]()
+                {
+                    onDeviceContainerDeviceWndClosed(container);
+                }, Qt::QueuedConnection);
+                break;
+            }
+        }
+        for(int i = 0; i < clpList.size(); i++)
+        {
+            if(clpList[i]->getDock() == watched)
+            {
+                CLPContainer* clpContainer = clpList[i];
+                QMetaObject::invokeMethod(this, [this, clpContainer]()
+                {
+                    onCLPContainerDeviceWndClosed(clpContainer);
+                }, Qt::QueuedConnection);
+                break;
+            }
+        }
+    }
+    else if(event->type() == QEvent::WindowStateChange)
+    {
+        QDockWidget* dock = qobject_cast<QDockWidget*>(watched);
+        if(dock != nullptr && dock->isFloating() && (dock->windowState() & Qt::WindowMaximized))
+        {
+            /* Maximizing a floating device window re-docks it into the main
+               window and tabs it with the other docked devices. Dragging a
+               tab back out turns it into a floating classic window again. */
+            QDockWidget* target = nullptr;
+            QList<QDockWidget*> docks = findChildren<QDockWidget*>();
+            for(QDockWidget* other : docks)
+            {
+                if(other != dock && !other->isFloating() &&
+                   other->objectName().startsWith("DeviceDock_"))
+                {
+                    target = other;
+                    break;
+                }
+            }
+            QMetaObject::invokeMethod(this, [this, dock, target]()
+            {
+                dock->setWindowState(dock->windowState() & ~Qt::WindowMaximized);
+                dock->setFloating(false);
+                if(target != nullptr)
+                {
+                    tabifyDockWidget(target, dock);
+                }
+                dock->show();
+                dock->raise();
+            }, Qt::QueuedConnection);
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 void OpenEPT::onDeviceContainerDeviceWndClosed(DeviceContainer *container)
 {
     Device* device = container->getDevice();
@@ -267,10 +403,11 @@ void OpenEPT::onDeviceContainerDeviceWndClosed(DeviceContainer *container)
         if(actionList[i]->text() == name)
         {
             connectedDevicesMenu->removeAction(actionList[i]);
-            deviceList.removeAt(i);
             break;
         }
     }
+
+    deviceList.removeOne(container);
 
 
     /* ===== CLOSE UI ===== */
@@ -280,6 +417,28 @@ void OpenEPT::onDeviceContainerDeviceWndClosed(DeviceContainer *container)
 //    }
 
     /* ===== DELETE CONTAINER (cascade) ===== */
+    delete container;
+}
+
+void OpenEPT::onCLPContainerDeviceWndClosed(CLPContainer *container)
+{
+    CLPDevice* device = container->getDevice();
+
+    QString name;
+    device->getName(&name);
+
+    QList<QAction*> actionList = connectedDevicesMenu->actions();
+    for(int i = 0; i < actionList.size(); i++)
+    {
+        if(actionList[i]->text() == name)
+        {
+            connectedDevicesMenu->removeAction(actionList[i]);
+            break;
+        }
+    }
+
+    clpList.removeOne(container);
+
     delete container;
 }
 

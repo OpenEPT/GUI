@@ -6,6 +6,9 @@
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QCheckBox>
+#include <QSpinBox>
+#include <QLabel>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QScrollArea>
@@ -57,6 +60,50 @@ ConfigurationWnd::ConfigurationWnd(QWidget *parent,
 ConfigurationWnd::~ConfigurationWnd()
 {
     delete ui;
+}
+
+void ConfigurationWnd::buildKeepAliveGroup(QVBoxLayout *targetLayout, int index)
+{
+    if(targetLayout == nullptr || keepAliveGroup != nullptr) return;
+
+    keepAliveGroup = new QGroupBox("KeepAlive packets", this);
+    QHBoxLayout *kaLayout = new QHBoxLayout(keepAliveGroup);
+
+    keepAliveEnableCheck = new QCheckBox("Enabled", keepAliveGroup);
+    keepAliveEnableCheck->setChecked(false);  /* keep-alive is OFF by default */
+    QLabel *kaPeriodLabel = new QLabel("Send every [ms]:", keepAliveGroup);
+    keepAlivePeriodSpin = new QSpinBox(keepAliveGroup);
+    keepAlivePeriodSpin->setRange(100, 600000);
+    keepAlivePeriodSpin->setValue(2000);
+    keepAlivePeriodSpin->setEnabled(keepAliveEnableCheck->isChecked());
+
+    kaLayout->addWidget(keepAliveEnableCheck);
+    kaLayout->addWidget(kaPeriodLabel);
+    kaLayout->addWidget(keepAlivePeriodSpin);
+    kaLayout->addStretch();
+
+    connect(keepAliveEnableCheck, &QCheckBox::toggled, this, [this](bool on){
+        if(keepAlivePeriodSpin != nullptr) keepAlivePeriodSpin->setEnabled(on);
+        emit sigKeepAliveConfigChanged(on, keepAlivePeriodSpin != nullptr ? keepAlivePeriodSpin->value() : 0);
+    });
+    connect(keepAlivePeriodSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v){
+        if(keepAliveEnableCheck != nullptr && keepAliveEnableCheck->isChecked())
+            emit sigKeepAliveConfigChanged(true, v);
+    });
+
+    if(index < 0) targetLayout->addWidget(keepAliveGroup);
+    else          targetLayout->insertWidget(index, keepAliveGroup);
+}
+
+void ConfigurationWnd::enableKeepAliveGroup(bool enable)
+{
+    m_keepAliveGroupEnabled = enable;
+    if(!enable) return;
+
+    /* Add the group to the already-built layout in place - do NOT rebuild the
+     * whole UI (a second rebuildUi() tears down and recreates every widget). */
+    QVBoxLayout *mainLayout = qobject_cast<QVBoxLayout*>(layout());
+    buildKeepAliveGroup(mainLayout, 1 /* right after the tab widget */);
 }
 
 void ConfigurationWnd::setParameters(ParameterStore *params)
@@ -227,6 +274,12 @@ void ConfigurationWnd::rebuildUi()
     }
 
     mainLayout->addWidget(tabWidget);
+
+    if(m_keepAliveGroupEnabled)
+    {
+        buildKeepAliveGroup(mainLayout, -1);
+    }
+
     mainLayout->addLayout(createButtonsRow());
     mainLayout->addLayout(createStatusBarLayout());
 
@@ -265,6 +318,10 @@ void ConfigurationWnd::clearUiState()
     chargerBDExportButton = nullptr;
     chargerBDProgressBar = nullptr;
     chargerBDProgressLabel = nullptr;
+
+    keepAliveGroup       = nullptr;
+    keepAliveEnableCheck = nullptr;
+    keepAlivePeriodSpin  = nullptr;
 
     QLayout *oldLayout = layout();
 

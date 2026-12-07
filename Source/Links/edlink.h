@@ -13,6 +13,7 @@ public:
     explicit EDLink(QObject *parent = nullptr);
 
     void                    startServer();
+    void                    stopServer();
     quint16                 getPort();
     void                    setPort(quint16 portNo);
 
@@ -21,7 +22,6 @@ signals:
     void                    sigNewEPNameReceived(unsigned int PacketID, unsigned int SampleID, QString name);
 
 public slots:
-    void                    onServerStarted();
     void                    onNewConnectionAdded();
     void                    onReadPendingData();
 
@@ -29,7 +29,6 @@ public slots:
 private:
     QTcpServer              *tcpServer;
     QList<QTcpSocket*>      clientList;
-    QThread                 *tcpServerThread;
     quint16                 port;
 
 };

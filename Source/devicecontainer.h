@@ -28,6 +28,7 @@ public:
     bool getDeviceName(QString* name);
     Device* getDevice();
     DeviceWnd* getDeviceWnd();
+    QDockWidget* getDock();
 signals:
     void    sigDeviceClosed(DeviceContainer* container);
 
@@ -76,6 +77,11 @@ public slots:
     void    onDeviceWndChargingCurrentSetStatus(bool status);
     void    onDeviceWndChargeMarkersEnabled(bool enabled);
     void    onDeviceWndChDschSaveToFileChanged(bool saveToFile);
+    void    onDeviceWndChDschAcqControl(int action, int cycleNumber);
+    void    onDeviceWndChDschInitActive(bool active);
+    void    onDeviceWndChDschProgramInfo(QString info);
+    void    onDeviceStatusLinkStale();
+    void    onDeviceWndChDschDischargeActive(bool active);
     void    onDeviceWndGetBDContent();
     void    onDeviceWndSetBDContent(QByteArray content);
     void    onDeviceWndBDFormat();
@@ -201,6 +207,13 @@ private:
     double                          chargeMarkerLastKey;
     QVector<batteryparams_charge_cycle_t> chargeCyclesBuffer;
     unsigned int                    chargeCycleCounter;
+    bool                            chdischInitActive;
+    bool                            initMarkerActive;
+    bool                            initMarkerStartPlaced;
+    double                          initMarkerLastKey;
+    bool                            dischargeMarkerActive;
+    bool                            dischargeMarkerStartPlaced;
+    double                          dischargeMarkerLastKey;
     double                          samplingPeriodMs;
     bool                            uVoltageActive;
     float                           uVoltageThreshold;
@@ -235,6 +248,8 @@ private:
     bool                            createSubDir(const QString &subDirName, QString &fullPath);
 
     void                            logResult(bool status, const QString& successMsg, const QString& errorMsg);
+
+    void                            refreshProtectionStatuses();
 
     double                          elapsedTime;
     QTimer                          *timer;

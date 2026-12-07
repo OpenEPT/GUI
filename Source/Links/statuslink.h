@@ -16,6 +16,7 @@ public:
     explicit StatusLink(QObject *parent = nullptr);
 
     void                    startServer();
+    void                    stopServer();
     void                    setPort(quint16 aPortNo);
     quint16                 getPort();
 
@@ -24,7 +25,6 @@ signals:
     void                    sigNewStatusMessageReceived(QString clientIp, QString message);
 
 public slots:
-    void                    onServerStarted();
     void                    onNewConnectionAdded();
     void                    onReadPendingData();
 
@@ -32,7 +32,6 @@ public slots:
 private:
     QTcpServer              *tcpServer;
     QList<QTcpSocket*>      clientList;
-    QThread                 *tcpServerThread;
     quint16                 portNo;
 };
 

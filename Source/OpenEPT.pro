@@ -36,6 +36,7 @@ SOURCES += \
     Links/streamlink.cpp \
     Processing/Parameters/applicationparamdefs.cpp \
     Processing/Parameters/applicationparameters.cpp \
+    Processing/Parameters/clpparamdefs.cpp \
     Processing/Parameters/deviceparamdefs.cpp \
     Processing/Parameters/deviceparameters.cpp \
     Processing/Parameters/parameterstore.cpp \
@@ -90,6 +91,7 @@ HEADERS += \
     Links/streamlink.h \
     Processing/Parameters/applicationparamdefs.h \
     Processing/Parameters/applicationparameters.h \
+    Processing/Parameters/clpparamdefs.h \
     Processing/Parameters/deviceparamdefs.h \
     Processing/Parameters/deviceparameters.h \
     Processing/Parameters/parameterdefs.h \
@@ -177,3 +179,19 @@ win32 {
 
     message("Post-build copy: $$DLL_SRC -> $$DLL_DST_DIR")
 }
+
+# ---- CLP device (separate class set) ----
+SOURCES += \
+    clpdevice.cpp \
+    clpcontainer.cpp \
+    Processing/clpdataprocessing.cpp \
+    Windows/CLP/clpwnd.cpp
+
+HEADERS += \
+    clpdevice.h \
+    clpcontainer.h \
+    Processing/clpdataprocessing.h \
+    Windows/CLP/clpwnd.h
+
+FORMS += \
+    Windows/CLP/clpwnd.ui

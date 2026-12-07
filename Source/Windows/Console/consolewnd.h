@@ -16,6 +16,8 @@ public:
     explicit ConsoleWnd(QWidget *parent = nullptr);
     ~ConsoleWnd();
     void     printMessage(QString msg, bool exeStatus);
+    /* Replace the autocomplete command list (e.g. CLP commands instead of EPP). */
+    void     setCommandList(const QStringList &commands);
 
 
 signals:

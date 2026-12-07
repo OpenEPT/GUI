@@ -17,6 +17,7 @@ AddDeviceWnd::AddDeviceWnd(QWidget *parent) :
 
     ui->deviceTypeCombo->addItem("EPP",     (int)ADD_DEVICE_TYPE_EPP);
     ui->deviceTypeCombo->addItem("Charger", (int)ADD_DEVICE_TYPE_CHARGER);
+    ui->deviceTypeCombo->addItem("CLP",     (int)ADD_DEVICE_TYPE_CLP);
 
     connect(ui->closePusb, SIGNAL(pressed()), this, SLOT(onClosePusbPressed()));
     connect(ui->addDevicePusb, SIGNAL(pressed()), this, SLOT(onAddDevicePusbPressed()));
@@ -76,7 +77,7 @@ void AddDeviceWnd::applyDeviceTypeVisibility()
     int type = ui->deviceTypeCombo->currentData().toInt();
     bool isCharger = (type == ADD_DEVICE_TYPE_CHARGER);
 
-    /* EPP: IP + port.  Charger: serial port. */
+    /* EPP: IP + port.  Charger: serial port.  CLP: IP + port. */
     ui->ipAddressLabe->setVisible(!isCharger);
     ui->ipAddressLine->setVisible(!isCharger);
     ui->portNumberLabe->setVisible(!isCharger);
@@ -118,7 +119,8 @@ void AddDeviceWnd::onAddDevicePusbPressed()
     }
     else
     {
-        emit sigAddDevice(ui->ipAddressLine->text(), ui->portNumberLine->text(), ADD_DEVICE_TYPE_EPP);
+        /* EPP and CLP both connect over TCP/IP (IP + port). */
+        emit sigAddDevice(ui->ipAddressLine->text(), ui->portNumberLine->text(), type);
     }
     close();
 }

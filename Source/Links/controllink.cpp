@@ -22,12 +22,20 @@ ControlLink::ControlLink(QObject *parent)
     tcpSocket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
     serialLink      =   nullptr;
     transport       =   CONTROL_LINK_TRANSPORT_TCP;
+    protocol        =   CONTROL_LINK_PROTOCOL_EPP;
     ipAddress       =   "0.0.0.0";
     serialPortName  =   "";
     portNumber      =   0;
     linkStatus      =   CONTROL_LINK_STATUS_DISABLED;
     reconnectTimer  = new QTimer(this);
     connect(reconnectTimer, SIGNAL(timeout()), this, SLOT(reconnect()));
+
+    missedHeartbeats = 0;
+    commandBusy      = false;
+    heartbeatEnabled = true;
+    heartbeatPeriodMs = CONTROL_LINK_HEARTBEAT_PERIOD;
+    heartbeatTimer   = new QTimer(this);
+    connect(heartbeatTimer, SIGNAL(timeout()), this, SLOT(onHeartbeat()));
 
 }
 
@@ -53,7 +61,10 @@ control_link_status_t   ControlLink::establishLink(QString aIpAddress, QString a
     connect(tcpSocket, SIGNAL(disconnected()), this, SLOT(onDisconnected()));
     connect(tcpSocket, SIGNAL(connected()), this, SLOT(onReconnected()));
     tcpSocket->connectToHost(hostAddress, hostPort);
-    tcpSocket->waitForConnected(1000);
+    if(tcpSocket->waitForConnected(1000))
+    {
+        setSocketKeepAlive();
+    }
     return linkStatus;
 }
 
@@ -174,8 +185,11 @@ bool ControlLink::prvReadResponse(QString* response, int timeout)
 void ControlLink::reconnect()
 {
     if(transport == CONTROL_LINK_TRANSPORT_SERIAL) return;   /* serial auto-reconnect is Phase 2 */
+    if(tcpSocket->state() == QAbstractSocket::ConnectedState) return;
+    if(tcpSocket->state() != QAbstractSocket::UnconnectedState)
+        tcpSocket->abort();
     tcpSocket->connectToHost(ipAddress, portNumber);
-    tcpSocket->waitForConnected(10);
+    tcpSocket->waitForConnected(100);
 }
 
 bool                    ControlLink::getDeviceName(QString *deviceName)
@@ -184,6 +198,11 @@ bool                    ControlLink::getDeviceName(QString *deviceName)
     if(!executeCommand(QString("device hello"), &response, CONTROL_LINK_COMMAND_TIMEOUT)) return false;
     *deviceName = response;
     return true;
+}
+
+void ControlLink::setProtocol(control_link_protocol_t aProtocol)
+{
+    protocol = aProtocol;
 }
 bool ControlLink::executeCommand(QString command, QString* response, int timeout)
 {
@@ -205,22 +224,41 @@ bool ControlLink::executeCommand(QString command, QString* response, int timeout
         return serialLink->executeCommand(command, response, timeout);
     }
 
-    /* ===== TCP (EPP): binary 0xA5 framing ===== */
+    /* ===== TCP command framing ===== */
     QByteArray packet;
 
-    /* HEADER */
-    packet.append((char)0xA5);
-    packet.append((char)0xA5);
-    packet.append('H');
+    if(protocol == CONTROL_LINK_PROTOCOL_CLP)
+    {
+        /* CLP: plain-text command terminated by CRLF. The ESP bridge wraps it
+         * as "\r\n-c:<command>\r\n" toward the STM; no 0xA5 header here. */
+        packet.append(command.toUtf8());
+        packet.append("\r\n");
+    }
+    else
+    {
+        /* EPP: binary "0xA5 0xA5 H" header + command. */
+        packet.append((char)0xA5);
+        packet.append((char)0xA5);
+        packet.append('H');
+        packet.append(command.toUtf8());
+    }
 
-    /* PAYLOAD */
-    packet.append(command.toUtf8());
+    bool prevBusy = commandBusy;
+    commandBusy = true;
 
     tcpSocket->flush();
     tcpSocket->write(packet);
     tcpSocket->waitForBytesWritten(timeout);
 
-    return prvReadResponse(response, timeout);
+    bool ok = prvReadResponse(response, timeout);
+
+    commandBusy = prevBusy;
+    if(ok && !prevBusy && linkStatus == CONTROL_LINK_STATUS_ESTABLISHED)
+    {
+        missedHeartbeats = 0;
+        if(heartbeatEnabled) heartbeatTimer->start(heartbeatPeriodMs);
+    }
+    return ok;
 }
 
 bool ControlLink::executeCommand(QByteArray request, QString* response, int timeout)
@@ -259,21 +297,34 @@ bool ControlLink::executeCommand(QByteArray request, QString* response, int time
     /* PAYLOAD */
     packet.append(request);
 
+    bool prevBusy = commandBusy;
+    commandBusy = true;
+
     tcpSocket->flush();
 
     if(tcpSocket->write(packet) == -1)
     {
+        commandBusy = prevBusy;
         *response = "Write failed";
         return false;
     }
 
     if(!tcpSocket->waitForBytesWritten(timeout))
     {
+        commandBusy = prevBusy;
         *response = "Write timeout";
         return false;
     }
 
-    return prvReadResponse(response, timeout);
+    bool ok = prvReadResponse(response, timeout);
+
+    commandBusy = prevBusy;
+    if(ok && !prevBusy && linkStatus == CONTROL_LINK_STATUS_ESTABLISHED)
+    {
+        missedHeartbeats = 0;
+        if(heartbeatEnabled) heartbeatTimer->start(heartbeatPeriodMs);
+    }
+    return ok;
 }
 
 QString ControlLink::getDeviceIP_Addr()
@@ -284,6 +335,14 @@ QString ControlLink::getDeviceIP_Addr()
 quint16 ControlLink::getDeviceIP_Port()
 {
     return portNumber;
+}
+bool   ControlLink::sendConnectionClose(int timeout)
+{
+    if(transport != CONTROL_LINK_TRANSPORT_TCP) return false;
+    if(tcpSocket == nullptr) return false;
+    if(tcpSocket->state() != QAbstractSocket::ConnectedState) return false;
+    QString response;
+    return executeCommand(QString("device connection close"), &response, timeout);
 }
 bool   ControlLink::setSocketKeepAlive()
 {
@@ -320,12 +379,20 @@ bool   ControlLink::setSocketKeepAlive()
     int interval = 2;  // Interval between individual keepalive probes
     if (setsockopt(sd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) < 0)
         return false;
+
+#ifdef TCP_USER_TIMEOUT
+    int userTimeout = 5000;
+    if (setsockopt(sd, IPPROTO_TCP, TCP_USER_TIMEOUT, &userTimeout, sizeof(userTimeout)) < 0)
+        return false;
+#endif
 #endif
 
     return true;
 }
 void ControlLink::onDisconnected()
 {
+    heartbeatTimer->stop();
+    missedHeartbeats = 0;
     linkStatus = CONTROL_LINK_STATUS_DISABLED;
     emit sigDisconnected();
     linkStatus = CONTROL_LINK_STATUS_RECONNECTING;
@@ -340,6 +407,61 @@ void ControlLink::onReconnected()
     }
     linkStatus = CONTROL_LINK_STATUS_ESTABLISHED;
     setSocketKeepAlive();
+    missedHeartbeats = 0;
+    if(heartbeatEnabled) heartbeatTimer->start(heartbeatPeriodMs);
     emit sigConnected();
 
+}
+
+void ControlLink::setHeartbeatEnabled(bool enabled)
+{
+    heartbeatEnabled = enabled;
+    if(heartbeatTimer == nullptr) return;
+    if(enabled)
+    {
+        if(linkStatus == CONTROL_LINK_STATUS_ESTABLISHED) heartbeatTimer->start(heartbeatPeriodMs);
+    }
+    else
+    {
+        heartbeatTimer->stop();
+    }
+}
+
+void ControlLink::setHeartbeatPeriod(int periodMs)
+{
+    if(periodMs <= 0) return;
+    heartbeatPeriodMs = periodMs;
+    if(heartbeatTimer != nullptr && heartbeatTimer->isActive()) heartbeatTimer->start(heartbeatPeriodMs);
+}
+
+void ControlLink::onHeartbeat()
+{
+    if(!heartbeatEnabled) return;
+    if(transport != CONTROL_LINK_TRANSPORT_TCP) return;
+    if(linkStatus != CONTROL_LINK_STATUS_ESTABLISHED) return;
+
+    /* A real command is in flight: the link is proven alive, skip this tick. */
+    if(commandBusy)
+    {
+        missedHeartbeats = 0;
+        return;
+    }
+
+    /* Both EPP and CLP use "device ping" as the keep-alive command. */
+    QString heartbeatCmd = QString("device ping");
+
+    QString response;
+    if(executeCommand(heartbeatCmd, &response, CONTROL_LINK_HEARTBEAT_TIMEOUT))
+    {
+        missedHeartbeats = 0;
+        return;
+    }
+
+    missedHeartbeats += 1;
+    if(missedHeartbeats >= CONTROL_LINK_HEARTBEAT_MAX_MISS)
+    {
+        missedHeartbeats = 0;
+        heartbeatTimer->stop();
+        tcpSocket->abort();
+    }
 }

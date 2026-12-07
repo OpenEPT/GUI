@@ -8,6 +8,23 @@
 #include <QMdiArea>
 #include <QHeaderView>
 #include <QAbstractItemView>
+#include <QTableWidget>
+#include <QSettings>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QCheckBox>
+#include <QTimeEdit>
+#include <QScrollArea>
+#include <QGuiApplication>
+#include <QScreen>
+
+/* sigChDschAcqControl actions */
+#define CHDSCH_ACQ_PAUSE   0
+#define CHDSCH_ACQ_STOPDIR 1
+#define CHDSCH_ACQ_START   2
 
 EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
     QWidget(parent),
@@ -24,6 +41,12 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
     chdischCycleSteps[1].state = ChDschUnknown;
     chdischCycleSteps[2].state = ChDschUnknown;
     chdischCycleSteps[3].state = ChDschUnknown;
+    chdischInitEnabled = false;
+    chdischInitActive = false;
+    chdischInitState = ChDschUnknown;
+    chdischCycleRollTimer = new QTimer(this);
+    chdischCycleRollTimer->setSingleShot(true);
+    connect(chdischCycleRollTimer, &QTimer::timeout, this, &EnergyControlWnd::onChdischCycleRollTick);
 
     uVoltage = false;
     oVoltage = false;
@@ -316,7 +339,12 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
 
 
     loadTab->setLayout(loadLayout);
-    tabWidget->addTab(loadTab, "Load");
+    {
+        QScrollArea* loadScroll = new QScrollArea(this);
+        loadScroll->setWidgetResizable(true);
+        loadScroll->setWidget(loadTab);
+        tabWidget->addTab(loadScroll, "Load");
+    }
 
     // -------- Charger Tab --------
     chargerTab = new QWidget(this);
@@ -411,7 +439,12 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
     chargerLayout->addLayout(chargerStatusLayout);
 
     chargerTab->setLayout(chargerLayout);
-    tabWidget->addTab(chargerTab, "Charger");
+    {
+        QScrollArea* chargerScroll = new QScrollArea(this);
+        chargerScroll->setWidgetResizable(true);
+        chargerScroll->setWidget(chargerTab);
+        tabWidget->addTab(chargerScroll, "Charger");
+    }
 
     // -------- Charge/Discharge Tab --------
     chdischTab = new QWidget(this);
@@ -459,6 +492,8 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
     paramRightLayout->addLayout(createSectionHeader("Energy Control"));
     QStringList radioNames = {"Discharge", "Charge"};
     paramRightLayout->addLayout(createRadioButtonRow("Start with", 2, radioNames, chdischDirectionGroups));
+    paramRightLayout->addLayout(createCheckButtonRow("Init Step", chdischCheckBox));
+    chdischCheckBox["Init Step"]->setToolTip("Optional uncounted initialization step that drives the battery to the start of the chosen direction (full for Charge, under-voltage for Discharge) before the counted cycles begin");
     paramRightLayout->addLayout(createCheckButtonRow("Write To File", chdischCheckBox));
     paramRightLayout->addLayout(createCheckButtonRow("Charge Markers", chdischCheckBox));
     chdischCheckBox["Charge Markers"]->setToolTip("Place Charge Start / Charge End markers and report the mAh charged into the battery between them");
@@ -471,6 +506,8 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
             this, &EnergyControlWnd::onChdischDirectionChanged);
     connect(chdischCheckBox["Write To File"], &QCheckBox::toggled,
             this, &EnergyControlWnd::onChDschWriteToFileToogled);
+    connect(chdischCheckBox["Init Step"], &QCheckBox::toggled,
+            this, &EnergyControlWnd::onChdischInitToggled);
 
     // --- Combine left + right ---
     paramAndRadioRowLayout->addLayout(paramLeftLayout);
@@ -525,6 +562,9 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
     nextButtonLayout->addLayout(createButtonRow("NextStep", "Next", chdischButtons));
     chdischStatusLayout->addLayout(nextButtonLayout);
 
+    chdischStatusLayout->addWidget(createCycleTableWidget());
+    chdischLoadProgramFromSettings();
+
     chdischButtons["NextStep"]->setEnabled(false);
     connect(chdischButtons["NextStep"], &QPushButton::clicked, this, &EnergyControlWnd::onChDschNextStep);
 
@@ -541,7 +581,12 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
 
 
     chdischTab->setLayout(chdischLayout);
-    tabWidget->addTab(chdischTab, "Charge/Discharge");
+    {
+        QScrollArea* chdischScroll = new QScrollArea(this);
+        chdischScroll->setWidgetResizable(true);
+        chdischScroll->setWidget(chdischTab);
+        tabWidget->addTab(chdischScroll, "Charge/Discharge");
+    }
 
     // Add tab widget to layout
     mainLayout->addWidget(tabWidget);
@@ -604,10 +649,24 @@ EnergyControlWnd::EnergyControlWnd(QWidget *parent) :
     // ----- Add status section to main layout -----
     mainLayout->addLayout(statusSectionLayout);
 
+    /* The tab/scroll area takes all extra vertical space; the status section
+       (Protections / Controls / Configuration / Charging status) stays pinned
+       just below it and moves with the bottom edge on resize. */
+    mainLayout->setStretchFactor(tabWidget, 1);
+
     chargerConnected = false;
     chargerConnectionStatusSet(false);
 
-    this->setFixedSize(this->sizeHint());
+    /* Keep the window resizable and never larger than the screen. Tab contents
+       live in scroll areas, so controls remain reachable at any window size. */
+    setMinimumSize(420, 320);
+    QSize hint = sizeHint();
+    QSize avail(1000, 700);
+    QScreen* scr = QGuiApplication::primaryScreen();
+    if(scr) avail = scr->availableSize();
+    int w = qMin(hint.width(),  (int)(avail.width()  * 0.9));
+    int h = qMin(hint.height(), (int)(avail.height() * 0.9));
+    resize(w, h);
 }
 
 Mode EnergyControlWnd::getMode()
@@ -961,6 +1020,23 @@ QHBoxLayout* EnergyControlWnd::createCycleDirectionStatusRow()
     const int totalElements = 4 + 3; // 4 labels + 3 arrows
     const int elementMinWidth = totalTargetWidth / totalElements;
 
+    /* Optional, uncounted Init step shown before the counted cycle. */
+    chdischInitLabel = new QLabel("Init", this);
+    chdischInitLabel->setFixedHeight(ENTRY_ROW_HEIGHT);
+    chdischInitLabel->setMinimumWidth(elementMinWidth);
+    chdischInitLabel->setAlignment(Qt::AlignCenter);
+    chdischInitLabel->setFrameShape(QFrame::StyledPanel);
+    layout->addWidget(chdischInitLabel);
+
+    chdischInitArrow = new QLabel("→", this);
+    chdischInitArrow->setFixedHeight(ENTRY_ROW_HEIGHT);
+    chdischInitArrow->setMinimumWidth(elementMinWidth);
+    chdischInitArrow->setAlignment(Qt::AlignCenter);
+    layout->addWidget(chdischInitArrow);
+
+    chdischInitLabel->setVisible(false);
+    chdischInitArrow->setVisible(false);
+
     for (int i = 1; i <= 4; ++i) {
         QString labelKey = QString("Step %1").arg(i);
         QLabel *label = new QLabel("?", this);
@@ -1022,7 +1098,10 @@ void EnergyControlWnd::chDischStartDischargeRelaxTimeout()
         connect(chdischDischargeRelaxTimer, &QTimer::timeout, this, &EnergyControlWnd::onChDschDischargeRelaxTick);
     }
 
-    chdischDischargeRelaxRemaining = chdischTimeEdits["Discharge Relax Time"]->time();
+    if(chdischUseCycleTable && chdischProgramRowIndex < chdischProgram.size())
+        chdischDischargeRelaxRemaining = QTime::fromString(chdischProgram[chdischProgramRowIndex].dischargeRelax, "hh:mm:ss");
+    else
+        chdischDischargeRelaxRemaining = chdischTimeEdits["Discharge Relax Time"]->time();
     chdischTimeEdits["Discharge Relax Timeout"]->setTime(chdischDischargeRelaxRemaining);
 
     chdischDischargeRelaxTimer->start();
@@ -1041,7 +1120,10 @@ void EnergyControlWnd::chDischStartChargeRelaxTimeout()
         connect(chdischChargeRelaxTimer, &QTimer::timeout, this, &EnergyControlWnd::onChDschChargeRelaxTick);
     }
 
-    chdischChargeRelaxRemaining = chdischTimeEdits["Charge Relax Time"]->time();
+    if(chdischUseCycleTable && chdischProgramRowIndex < chdischProgram.size())
+        chdischChargeRelaxRemaining = QTime::fromString(chdischProgram[chdischProgramRowIndex].chargeRelax, "hh:mm:ss");
+    else
+        chdischChargeRelaxRemaining = chdischTimeEdits["Charge Relax Time"]->time();
     chdischTimeEdits["Charge Relax Timeout"]->setTime(chdischChargeRelaxRemaining);
 
     chdischChargeRelaxTimer->start();
@@ -1055,6 +1137,9 @@ void EnergyControlWnd::chdischResetCycles()
     chdischCycleSteps[2].status= StepUnknown;
     chdischCycleSteps[3].status= StepUnknown;
     chdischCycleStartStep = chdischCycleSteps[0];
+    chdischCycleStartStep.state = chdischInitState;
+    chdischInitActive = false;
+    chdischUpdateInitLabel(StepUnknown);
 }
 
 void EnergyControlWnd::assignCycleStatusRowDirection(const ChDschCycleStep steps[4])
@@ -1167,8 +1252,31 @@ void EnergyControlWnd::chdischUpdateCycleStatusSteps(const ChDschCycleStep steps
     }
 }
 
+void EnergyControlWnd::chdischUpdateInitLabel(StepStatus status)
+{
+    if(chdischInitLabel == nullptr) return;
+
+    QColor bg(192, 192, 192);
+    QColor fg(Qt::black);
+
+    switch(status)
+    {
+    case StepOngoing: bg = QColor(255, 215, 0); fg = Qt::black; break;
+    case StepDone:    bg = QColor(0, 160, 0);   fg = Qt::white; break;
+    case StepUnknown:
+    default:          bg = QColor(192, 192, 192); fg = Qt::black; break;
+    }
+
+    QPalette palette = chdischInitLabel->palette();
+    palette.setColor(QPalette::Window, bg);
+    palette.setColor(QPalette::WindowText, fg);
+    chdischInitLabel->setAutoFillBackground(true);
+    chdischInitLabel->setPalette(palette);
+}
+
 bool EnergyControlWnd::chdischDoneCurrentStep()
 {
+    if(chdischCurrentStepIndex >= 4) return false;
     QTime now = QTime::currentTime();
     if(chdischCycleSteps[chdischCurrentStepIndex].state == ChDschCharge)
     {
@@ -1176,6 +1284,11 @@ bool EnergyControlWnd::chdischDoneCurrentStep()
         chdischTimeEdits["Charge Stop Time"]->setEnabled(true);
         chdischTimeEdits["Charge Stop Time"]->setTime(now);
         emit sigChargingCurrentStatusChanged(false);
+        emit sigChDschTimingInfo(QString("Cycle %1 charge: start %2 stop %3 duration %4")
+                .arg(chdischGlobalCycleNo)
+                .arg(chdischTimeEdits["Charge Start Time"]->time().toString("hh:mm:ss"))
+                .arg(now.toString("hh:mm:ss"))
+                .arg(chdischTimeEdits["Charge Duration"]->time().toString("hh:mm:ss")));
     }
     if(chdischCycleSteps[chdischCurrentStepIndex].state == ChDschDischarge)
     {
@@ -1183,14 +1296,28 @@ bool EnergyControlWnd::chdischDoneCurrentStep()
         chdischTimeEdits["Discharge Stop Time"]->setEnabled(true);
         chdischTimeEdits["Discharge Stop Time"]->setTime(now);
         chdischDischargeStop();
+        emit sigChDschDischargeActive(false);
+        emit sigChDschTimingInfo(QString("Cycle %1 discharge: start %2 stop %3 duration %4")
+                .arg(chdischGlobalCycleNo)
+                .arg(chdischTimeEdits["Discharge Start Time"]->time().toString("hh:mm:ss"))
+                .arg(now.toString("hh:mm:ss"))
+                .arg(chdischTimeEdits["Discharge Duration"]->time().toString("hh:mm:ss")));
     }
     if(chdischCycleSteps[chdischCurrentStepIndex].state == ChDschChargeRelax)
     {
-        chdischChargeRelaxTimer->stop();
+        if(chdischChargeRelaxTimer) chdischChargeRelaxTimer->stop();
+        emit sigChDschTimingInfo(QString("Cycle %1 charge relax: stop %2 duration %3")
+                .arg(chdischGlobalCycleNo)
+                .arg(now.toString("hh:mm:ss"))
+                .arg(chdischTimeEdits["Charge Relax Time"]->time().toString("hh:mm:ss")));
     }
     if(chdischCycleSteps[chdischCurrentStepIndex].state == ChDschDischargeRelax)
     {
-        chdischDischargeRelaxTimer->stop();
+        if(chdischDischargeRelaxTimer) chdischDischargeRelaxTimer->stop();
+        emit sigChDschTimingInfo(QString("Cycle %1 discharge relax: stop %2 duration %3")
+                .arg(chdischGlobalCycleNo)
+                .arg(now.toString("hh:mm:ss"))
+                .arg(chdischTimeEdits["Discharge Relax Time"]->time().toString("hh:mm:ss")));
     }
     chdischCycleSteps[chdischCurrentStepIndex].status = StepDone;
     chdischUpdateCycleStatusSteps(chdischCycleSteps);
@@ -1257,6 +1384,7 @@ void EnergyControlWnd::chdischStartStep()
                 onResetProtection();
             }
             chdischDischargeStart();
+            emit sigChDschDischargeActive(true);
         }
         if(chdischCycleSteps[chdischCurrentStepIndex].state == ChDschChargeRelax)
         {
@@ -1287,8 +1415,85 @@ void EnergyControlWnd::chdischStartStep()
     }
 }
 
+void EnergyControlWnd::chdischInitDone()
+{
+    QTime now = QTime::currentTime();
+
+    /* Stop the uncounted init action, then launch the counted cycle at step 0
+       (the relax that follows the init). */
+    if(chdischInitState == ChDschCharge)
+    {
+        chdischChargeTimer->stop();
+        chdischTimeEdits["Charge Stop Time"]->setEnabled(true);
+        chdischTimeEdits["Charge Stop Time"]->setTime(now);
+        emit sigChargingCurrentStatusChanged(false);
+    }
+    else if(chdischInitState == ChDschDischarge)
+    {
+        chdischDischargeTimer->stop();
+        chdischTimeEdits["Discharge Stop Time"]->setEnabled(true);
+        chdischTimeEdits["Discharge Stop Time"]->setTime(now);
+        chdischDischargeStop();
+    }
+
+    chdischInitActive = false;
+    emit sigChDschInitActive(false);
+    chdischUpdateInitLabel(StepDone);
+
+    /* Record init timing into the current (Init) directory before the first
+       cycle roll re-points the output. */
+    emit sigChDschTimingInfo(QString("Init %1: stop %2")
+            .arg(chdischInitState == ChDschCharge ? "charge" : "discharge")
+            .arg(now.toString("hh:mm:ss")));
+
+    if(chdischUseCycleTable)
+    {
+        /* First counted cycle: apply row params, roll the file, start steps. */
+        chdischBeginCountedCycle();
+        return;
+    }
+
+    chdischSetCycleStatus("Running");
+    chdischCurrentStepIndex = 0;
+    chdischStartStep();
+    chdischCycleSteps[chdischCurrentStepIndex].status = StepOngoing;
+    chdischUpdateCycleStatusSteps(chdischCycleSteps);
+}
+
 void EnergyControlWnd::chdischCycleCompleted()
 {
+    emit sigChDschTimingInfo(QString("Cycle %1 end: %2")
+            .arg(chdischGlobalCycleNo).arg(QTime::currentTime().toString("hh:mm:ss")));
+    if(chdischUseCycleTable)
+    {
+        chdischProgramRepeatDone += 1;
+
+        /* More repetitions of the current table row. */
+        if(chdischProgramRowIndex < chdischProgram.size() &&
+           chdischProgramRepeatDone < chdischProgram[chdischProgramRowIndex].repeat)
+        {
+            chdischBeginCountedCycle();
+            return;
+        }
+
+        /* Current row finished -> move to the next row. */
+        chdischProgramRowIndex += 1;
+        chdischProgramRepeatDone = 0;
+        if(chdischProgramRowIndex < chdischProgram.size())
+        {
+            chdischBeginCountedCycle();
+            return;
+        }
+
+        /* Whole program finished. */
+        chdischStartStatusSet(false, ChDschUnknown);
+        if(chdischCheckBox["Write To File"]->isChecked())
+        {
+            chdischCheckBox["Write To File"]->setChecked(false);
+        }
+        return;
+    }
+
     chdischCyclesDone += 1;
     if(chdischCyclesDone < chdischCyclesTotal)
     {
@@ -1343,6 +1548,11 @@ void EnergyControlWnd::underVoltageStatusSet(bool enabled)
         break;
     break;
     case ModeChDisch:
+        if(chdischStartStopStatus && uVoltage && chdischInitActive && chdischInitState == ChDschDischarge)
+        {
+            chdischInitDone();
+            break;
+        }
         if(chdischStartStopStatus && uVoltage && chdischCycleSteps[chdischCurrentStepIndex].state == ChDschDischarge)
         {
             chdischDoneCurrentStep();
@@ -1658,6 +1868,11 @@ void EnergyControlWnd::chargingDone()
         break;
     break;
     case ModeChDisch:
+        if(chdischStartStopStatus && chdischInitActive && chdischInitState == ChDschCharge)
+        {
+            chdischInitDone();
+            break;
+        }
         if(chdischStartStopStatus && chdischCycleSteps[chdischCurrentStepIndex].state == ChDschCharge)
         {
             chdischDoneCurrentStep();
@@ -1734,55 +1949,64 @@ bool EnergyControlWnd::chdischStartStatusSet(bool status, ChDschState state)
         QMessageBox::warning(this, "Warning", "Select Cycle Direction!");
         return false;
     }
+    if(status && chdischUseCycleTable)
+    {
+        chdischBuildProgramFromTable();
+        if(chdischProgram.isEmpty())
+        {
+            QMessageBox::warning(this, "Warning", "Cycle table is empty. Add at least one cycle or disable \"Use Cycle Table\".");
+            return false;
+        }
+        /* Record the cycle program so the Data Analyzer can map each Cycle<N>
+           directory to its parameters. */
+        emit sigChDschProgramInfo(chdischProgramInfoString());
+    }
     QTime now = QTime::currentTime();
     chdischStartStopStatus = status;
     if(chdischStartStopStatus)
     {
         chdischButtons["StartStop"]->setText("Stop");
-        if(chdischCycleStartStep.state == ChDschCharge)
-        {
-            chdischTimeEdits["Charge Start Time"]->setEnabled(true);
-            chdischTimeEdits["Charge Start Time"]->setTime(now);
-            chdischTimeEdits["Discharge Start Time"]->setEnabled(false);
-            chdischTimeEdits["Discharge Start Time"]->setTime(QTime(0,0,0));
-            chdischTimeEdits["Charge Duration"]->setEnabled(true);
-            chdischTimeEdits["Charge Duration"]->setTime(QTime(0,0,0));
-            chdischTimeEdits["Discharge Duration"]->setEnabled(false);
-            chdischTimeEdits["Discharge Duration"]->setTime(QTime(0,0,0));
-            if(loadStatus)
-            {
-                onLoadStatusChanged();
-            }
-            if(!ppathStatus)
-            {
-                onPPathStatusChanged();
-            }
-            emit sigChargingCurrentStatusChanged(true);
-            chdischChargeTimer->start();
-        }
-        if(chdischCycleStartStep.state == ChDschDischarge)
-        {
-            chdischTimeEdits["Discharge Start Time"]->setEnabled(true);
-            chdischTimeEdits["Discharge Start Time"]->setTime(now);
-            chdischTimeEdits["Charge Start Time"]->setEnabled(false);
-            chdischTimeEdits["Charge Start Time"]->setTime(QTime(0,0,0));
-            chdischTimeEdits["Discharge Duration"]->setEnabled(true);
-            chdischTimeEdits["Discharge Duration"]->setTime(QTime(0,0,0));
-            chdischTimeEdits["Charge Duration"]->setEnabled(false);
-            chdischTimeEdits["Charge Duration"]->setTime(QTime(0,0,0));
-            if(!ppathStatus)
-            {
-                onPPathStatusChanged();
-            }
-            if(!loadStatus)
-            {
-                onLoadStatusChanged();
-                //This is required because of hardware glitch
-                onResetProtection();
-            }
 
-            chdischDischargeStart();
-            chdischDischargeTimer->start();
+        bool tableNoInit = chdischUseCycleTable && !chdischInitEnabled;
+
+        if(chdischUseCycleTable)
+        {
+            chdischProgramRowIndex = 0;
+            chdischProgramRepeatDone = 0;
+            chdischGlobalCycleNo = 0;
+            /* For the init case the init action (charge/discharge) runs first and
+               should use row 0's parameters. For the no-init case the first
+               counted cycle is launched via chdischBeginCountedCycle() below. */
+            if(chdischInitEnabled) chdischApplyCycleParams(chdischProgram[0]);
+        }
+
+        /* Mark init active BEFORE the charge/discharge action starts so the init
+           step carries only its own markers (no spurious Charge/Discharge Start). */
+        if(chdischInitEnabled)
+        {
+            chdischInitActive = true;
+            emit sigChDschInitActive(true);
+            chdischSetCycleStatus("Init: running");
+        }
+
+        if(!tableNoInit)
+        {
+            /* In cycle-table + separate-file mode the init phase is recorded in
+               its own "Init" directory: roll acquisition there first, then start
+               the init action when the roll completes. Otherwise start now. */
+            if(chdischInitEnabled && chdischUseCycleTable && chdischWriteEachCycleSeparate)
+            {
+                chdischRollForInit = true;
+                chdischRollCycleNo = 0;   /* 0 => Init directory */
+                chdischRollPhase = 0;
+                chdischSetCycleStatus("Init: pausing acquisition, settling...");
+                emit sigChDschAcqControl(CHDSCH_ACQ_PAUSE, 0);
+                chdischCycleRollTimer->start(chdischCycleRollDelayMs);
+            }
+            else
+            {
+                chdischStartInitAction();
+            }
         }
         chdischTimeEdits["Charge Stop Time"]->setTime(QTime(0,0,0));
         chdischTimeEdits["Charge Stop Time"]->setEnabled(false);
@@ -1829,8 +2053,24 @@ bool EnergyControlWnd::chdischStartStatusSet(bool status, ChDschState state)
             emit sigBatParamProcedureActive(true);
         }
 
-        chdischCycleSteps[chdischCurrentStepIndex].status = StepOngoing;
-        chdischUpdateCycleStatusSteps(chdischCycleSteps);
+        if(chdischInitEnabled)
+        {
+            /* init active + marker already signaled before the action start */
+            chdischUpdateInitLabel(StepOngoing);
+            chdischUpdateCycleStatusSteps(chdischCycleSteps);
+        }
+        else if(tableNoInit)
+        {
+            chdischInitActive = false;
+            chdischUpdateCycleStatusSteps(chdischCycleSteps);
+            chdischBeginCountedCycle();
+        }
+        else
+        {
+            chdischInitActive = false;
+            chdischCycleSteps[chdischCurrentStepIndex].status = StepOngoing;
+            chdischUpdateCycleStatusSteps(chdischCycleSteps);
+        }
     }
     else
     {
@@ -1883,6 +2123,13 @@ bool EnergyControlWnd::chdischStartStatusSet(bool status, ChDschState state)
             chdischCycleSteps[chdischCurrentStepIndex].status = StepDone;
             chdischUpdateCycleStatusSteps(chdischCycleSteps);
         }
+
+        if(chdischCycleRollTimer) chdischCycleRollTimer->stop();
+        chdischRollForInit = false;
+        if(chdischInitActive) emit sigChDschInitActive(false);
+        chdischInitActive = false;
+        chdischUpdateInitLabel(StepUnknown);
+        chdischSetCycleStatus("Idle");
 
     }
     return true;
@@ -3145,30 +3392,52 @@ void EnergyControlWnd::onChdischDirectionChanged()
         return;
 
     QString selectedText = selected->text();
+
+    ChDschState dir, dirRelax, opp, oppRelax;
     if(selectedText == "Charge")
     {
-        chdischCycleSteps[0].state = ChDschCharge;
-        chdischCycleSteps[0].status= StepUnknown;
-        chdischCycleSteps[1].state = ChDschChargeRelax;
-        chdischCycleSteps[1].status= StepUnknown;
-        chdischCycleSteps[2].state = ChDschDischarge;
-        chdischCycleSteps[2].status= StepUnknown;
-        chdischCycleSteps[3].state = ChDschDischargeRelax;
-        chdischCycleSteps[3].status= StepUnknown;
+        dir = ChDschCharge;      dirRelax = ChDschChargeRelax;
+        opp = ChDschDischarge;   oppRelax = ChDschDischargeRelax;
     }
-    if(selectedText == "Discharge")
+    else
     {
-        chdischCycleSteps[0].state = ChDschDischarge;
-        chdischCycleSteps[0].status= StepUnknown;
-        chdischCycleSteps[1].state = ChDschDischargeRelax;
-        chdischCycleSteps[1].status= StepUnknown;
-        chdischCycleSteps[2].state = ChDschCharge;
-        chdischCycleSteps[2].status= StepUnknown;
-        chdischCycleSteps[3].state = ChDschChargeRelax;
-        chdischCycleSteps[3].status= StepUnknown;
+        dir = ChDschDischarge;   dirRelax = ChDschDischargeRelax;
+        opp = ChDschCharge;      oppRelax = ChDschChargeRelax;
     }
+
+    if(chdischInitEnabled)
+    {
+        /* Init performs 'dir' (uncounted) to bring the battery to the extreme.
+           The counted cycle then starts at the relax that follows it. */
+        chdischCycleSteps[0].state = dirRelax;
+        chdischCycleSteps[1].state = opp;
+        chdischCycleSteps[2].state = oppRelax;
+        chdischCycleSteps[3].state = dir;
+    }
+    else
+    {
+        chdischCycleSteps[0].state = dir;
+        chdischCycleSteps[1].state = dirRelax;
+        chdischCycleSteps[2].state = opp;
+        chdischCycleSteps[3].state = oppRelax;
+    }
+    for(int i = 0; i < 4; i++) chdischCycleSteps[i].status = StepUnknown;
+
+    chdischInitState = dir;
+
     assignCycleStatusRowDirection(chdischCycleSteps);
     chdischCycleStartStep = chdischCycleSteps[0];
+    chdischCycleStartStep.state = dir;
+
+    if(chdischInitLabel) chdischInitLabel->setVisible(chdischInitEnabled);
+    if(chdischInitArrow) chdischInitArrow->setVisible(chdischInitEnabled);
+    chdischUpdateInitLabel(StepUnknown);
+}
+
+void EnergyControlWnd::onChdischInitToggled(bool enabled)
+{
+    chdischInitEnabled = enabled;
+    onChdischDirectionChanged();
 }
 
 void EnergyControlWnd::onChDschConfigSet()
@@ -3178,13 +3447,20 @@ void EnergyControlWnd::onChDschConfigSet()
 
 void EnergyControlWnd::onChDschNextStep()
 {
+    if(chdischInitActive)
+    {
+        chdischInitDone();
+        return;
+    }
     chdischDoneCurrentStep();
     chdischMoveToNextStep();
 }
 
 void EnergyControlWnd::onChDschStartStop()
 {
-    if(!chdischStartStopStatus && !chdischDischargeProfileValid()) return;
+    /* In cycle-table mode the discharge profile is taken per row from the
+       library, so the top-form discharge profile is not validated here. */
+    if(!chdischStartStopStatus && !chdischUseCycleTable && !chdischDischargeProfileValid()) return;
     mode = ModeChDisch;
     chdischStartStatusSet(!chdischStartStopStatus, chdischCycleStartStep.state);
 }
@@ -3321,4 +3597,463 @@ void EnergyControlWnd::onChargingTimerTimeout()
 void EnergyControlWnd::onResetProtection()
 {
     emit sigResetProtection();
+}
+
+/* ===================== Charge/Discharge cycle program table ===================== */
+
+QWidget* EnergyControlWnd::createCycleTableWidget()
+{
+    QWidget* container = new QWidget(this);
+    QVBoxLayout* layout = new QVBoxLayout(container);
+    layout->setContentsMargins(0, 0, 0, 0);
+
+    QHBoxLayout* optionsRow = new QHBoxLayout();
+    chdischCheckBox["Use Cycle Table"] = new QCheckBox("Use Cycle Table", this);
+    chdischCheckBox["Write Each Cycle To Separate File"] = new QCheckBox("Write Each Cycle To Separate File", this);
+    chdischCheckBox["Write Each Cycle To Separate File"]->setChecked(true);
+    optionsRow->addWidget(chdischCheckBox["Use Cycle Table"]);
+    optionsRow->addWidget(chdischCheckBox["Write Each Cycle To Separate File"]);
+    optionsRow->addWidget(new QLabel("Cycle roll delay [s]:", this));
+    chdischRollDelaySpin = new QSpinBox(this);
+    chdischRollDelaySpin->setRange(0, 3600);
+    chdischRollDelaySpin->setValue(0);
+    chdischRollDelaySpin->setToolTip("Settle delay used around the per-cycle file roll (pause and settle). 0 = immediate.");
+    optionsRow->addWidget(chdischRollDelaySpin);
+    optionsRow->addStretch();
+    layout->addLayout(optionsRow);
+
+    chdischCycleTable = new QTableWidget(0, 8, this);
+    QStringList headers = {"No", "Charge Current [mA]", "Term Voltage [V]", "Term Current", "Charge Relax [hh:mm:ss]", "Discharge Profile", "Discharge Relax [hh:mm:ss]", "Number of cycles"};
+    chdischCycleTable->setHorizontalHeaderLabels(headers);
+    chdischCycleTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    chdischCycleTable->verticalHeader()->setVisible(false);
+    chdischCycleTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    chdischCycleTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    layout->addWidget(chdischCycleTable);
+
+    QHBoxLayout* buttonsRow = new QHBoxLayout();
+    chdischButtons["AddCycle"] = new QPushButton("Add Cycle", this);
+    chdischButtons["RemoveCycle"] = new QPushButton("Remove Cycle", this);
+    buttonsRow->addWidget(chdischButtons["AddCycle"]);
+    buttonsRow->addWidget(chdischButtons["RemoveCycle"]);
+    buttonsRow->addStretch();
+    layout->addLayout(buttonsRow);
+
+    chdischCycleStatusLabel = new QLabel("Idle", this);
+    chdischCycleStatusLabel->setFrameShape(QFrame::StyledPanel);
+    chdischCycleStatusLabel->setMinimumHeight(ENTRY_ROW_HEIGHT);
+    layout->addWidget(chdischCycleStatusLabel);
+
+    connect(chdischCheckBox["Use Cycle Table"], &QCheckBox::toggled, this, &EnergyControlWnd::onChdischUseCycleTableToggled);
+    connect(chdischCheckBox["Write Each Cycle To Separate File"], &QCheckBox::toggled, this, &EnergyControlWnd::onChdischWriteEachCycleToggled);
+    connect(chdischButtons["AddCycle"], &QPushButton::clicked, this, &EnergyControlWnd::onChdischAddCycleRowClicked);
+    connect(chdischButtons["RemoveCycle"], &QPushButton::clicked, this, &EnergyControlWnd::onChdischRemoveCycleRowClicked);
+    connect(chdischCycleTable, &QTableWidget::itemChanged, this, &EnergyControlWnd::onChdischCycleTableChanged);
+    connect(chdischRollDelaySpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int seconds){
+        chdischCycleRollDelayMs = seconds * 1000;
+        chdischSaveProgramToSettings();
+    });
+
+    return container;
+}
+
+void EnergyControlWnd::chdischAddCycleRow(int chargeCurrent, double termVoltage, int termCurrent, const QString& chargeRelax, const QString& profile, const QString& dischargeRelax, int repeat)
+{
+    if(chdischCycleTable == nullptr) return;
+
+    int row = chdischCycleTable->rowCount();
+    chdischCycleTable->insertRow(row);
+
+    QTableWidgetItem* noItem = new QTableWidgetItem(QString::number(row + 1));
+    noItem->setFlags(noItem->flags() & ~Qt::ItemIsEditable);
+    noItem->setTextAlignment(Qt::AlignCenter);
+    chdischCycleTable->setItem(row, 0, noItem);
+
+    chdischCycleTable->setItem(row, 1, new QTableWidgetItem(QString::number(chargeCurrent)));
+    chdischCycleTable->setItem(row, 2, new QTableWidgetItem(QString::number(termVoltage)));
+
+    QComboBox* termCombo = new QComboBox(chdischCycleTable);
+    termCombo->addItem("Disabled", 0);
+    termCombo->addItem("5 %", 5);
+    termCombo->addItem("10 %", 10);
+    termCombo->addItem("20 %", 20);
+    int termIdx = termCombo->findData(termCurrent);
+    termCombo->setCurrentIndex(termIdx < 0 ? 0 : termIdx);
+    connect(termCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ onChdischCycleTableChanged(); });
+    chdischCycleTable->setCellWidget(row, 3, termCombo);
+
+    QTimeEdit* chargeRelaxEdit = new QTimeEdit(chdischCycleTable);
+    chargeRelaxEdit->setDisplayFormat("hh:mm:ss");
+    chargeRelaxEdit->setTime(QTime::fromString(chargeRelax, "hh:mm:ss"));
+    connect(chargeRelaxEdit, &QTimeEdit::timeChanged, this, [this](const QTime&){ onChdischCycleTableChanged(); });
+    chdischCycleTable->setCellWidget(row, 4, chargeRelaxEdit);
+
+    QComboBox* profileCombo = new QComboBox(chdischCycleTable);
+    profileCombo->addItems(WaveformLibrary::instance().getNames());
+    int profIdx = profileCombo->findText(profile);
+    if(profIdx >= 0) profileCombo->setCurrentIndex(profIdx);
+    connect(profileCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ onChdischCycleTableChanged(); });
+    chdischCycleTable->setCellWidget(row, 5, profileCombo);
+
+    QTimeEdit* dischargeRelaxEdit = new QTimeEdit(chdischCycleTable);
+    dischargeRelaxEdit->setDisplayFormat("hh:mm:ss");
+    dischargeRelaxEdit->setTime(QTime::fromString(dischargeRelax, "hh:mm:ss"));
+    connect(dischargeRelaxEdit, &QTimeEdit::timeChanged, this, [this](const QTime&){ onChdischCycleTableChanged(); });
+    chdischCycleTable->setCellWidget(row, 6, dischargeRelaxEdit);
+
+    chdischCycleTable->setItem(row, 7, new QTableWidgetItem(QString::number(repeat)));
+}
+
+void EnergyControlWnd::chdischRefreshCycleTableNumbers()
+{
+    if(chdischCycleTable == nullptr) return;
+    for(int row = 0; row < chdischCycleTable->rowCount(); row++)
+    {
+        QTableWidgetItem* item = chdischCycleTable->item(row, 0);
+        if(item) item->setText(QString::number(row + 1));
+    }
+}
+
+void EnergyControlWnd::chdischRefreshCycleTableProfiles()
+{
+    if(chdischCycleTable == nullptr) return;
+    QStringList names = WaveformLibrary::instance().getNames();
+    for(int row = 0; row < chdischCycleTable->rowCount(); row++)
+    {
+        QComboBox* combo = qobject_cast<QComboBox*>(chdischCycleTable->cellWidget(row, 5));
+        if(!combo) continue;
+        QString current = combo->currentText();
+        combo->blockSignals(true);
+        combo->clear();
+        combo->addItems(names);
+        int idx = combo->findText(current);
+        if(idx >= 0) combo->setCurrentIndex(idx);
+        combo->blockSignals(false);
+    }
+}
+
+void EnergyControlWnd::chdischBuildProgramFromTable()
+{
+    chdischProgram.clear();
+    if(chdischCycleTable == nullptr) return;
+
+    for(int row = 0; row < chdischCycleTable->rowCount(); row++)
+    {
+        ChDschCycleDef def;
+        def.chargeCurrent = chdischCycleTable->item(row, 1) ? chdischCycleTable->item(row, 1)->text().toInt() : 0;
+        def.termVoltage   = chdischCycleTable->item(row, 2) ? chdischCycleTable->item(row, 2)->text().toDouble() : 0.0;
+
+        QComboBox* termCombo = qobject_cast<QComboBox*>(chdischCycleTable->cellWidget(row, 3));
+        def.termCurrent = termCombo ? termCombo->currentData().toInt() : 0;
+
+        QTimeEdit* chargeRelaxEdit = qobject_cast<QTimeEdit*>(chdischCycleTable->cellWidget(row, 4));
+        def.chargeRelax = chargeRelaxEdit ? chargeRelaxEdit->time().toString("hh:mm:ss") : QString("00:00:00");
+
+        QComboBox* profileCombo = qobject_cast<QComboBox*>(chdischCycleTable->cellWidget(row, 5));
+        def.dischargeProfile = profileCombo ? profileCombo->currentText() : QString();
+
+        QTimeEdit* dischargeRelaxEdit = qobject_cast<QTimeEdit*>(chdischCycleTable->cellWidget(row, 6));
+        def.dischargeRelax = dischargeRelaxEdit ? dischargeRelaxEdit->time().toString("hh:mm:ss") : QString("00:00:00");
+
+        def.repeat = chdischCycleTable->item(row, 7) ? chdischCycleTable->item(row, 7)->text().toInt() : 1;
+        if(def.repeat < 1) def.repeat = 1;
+
+        chdischProgram.append(def);
+    }
+}
+
+void EnergyControlWnd::chdischApplyCycleParams(const ChDschCycleDef& def)
+{
+    chdischEntryEdits["Charge Current"]->setText(QString::number(def.chargeCurrent));
+    emit sigChargingCurrentChanged((unsigned int)def.chargeCurrent);
+    emit sigChargingTermVoltageChanged((float)def.termVoltage);
+    emit sigChargingTermCurrentChanged((unsigned int)def.termCurrent);
+
+    /* Per-cycle relax times feed the global relax fields that the relax steps
+       read when they start. */
+    if(chdischTimeEdits.contains("Charge Relax Time"))
+        chdischTimeEdits["Charge Relax Time"]->setTime(QTime::fromString(def.chargeRelax, "hh:mm:ss"));
+    if(chdischTimeEdits.contains("Discharge Relax Time"))
+        chdischTimeEdits["Discharge Relax Time"]->setTime(QTime::fromString(def.dischargeRelax, "hh:mm:ss"));
+
+    /* Discharge profile comes from the library; force "From Library" mode and
+       select the requested wave so the discharge step picks it up. */
+    if(!def.dischargeProfile.isEmpty())
+    {
+        int pIdx = chdischComboBoxEdits["Discharge Profile"]->findText("From Library");
+        if(pIdx >= 0) chdischComboBoxEdits["Discharge Profile"]->setCurrentIndex(pIdx);
+        int wIdx = chdischComboBoxEdits["Discharge Wave"]->findText(def.dischargeProfile);
+        if(wIdx >= 0) chdischComboBoxEdits["Discharge Wave"]->setCurrentIndex(wIdx);
+    }
+}
+
+void EnergyControlWnd::chdischSetCycleStatus(const QString& text)
+{
+    if(chdischCycleStatusLabel) chdischCycleStatusLabel->setText(text);
+}
+
+void EnergyControlWnd::chdischStartInitAction()
+{
+    QTime now = QTime::currentTime();
+    if(chdischCycleStartStep.state == ChDschCharge)
+    {
+        chdischTimeEdits["Charge Start Time"]->setEnabled(true);
+        chdischTimeEdits["Charge Start Time"]->setTime(now);
+        chdischTimeEdits["Discharge Start Time"]->setEnabled(false);
+        chdischTimeEdits["Discharge Start Time"]->setTime(QTime(0,0,0));
+        chdischTimeEdits["Charge Duration"]->setEnabled(true);
+        chdischTimeEdits["Charge Duration"]->setTime(QTime(0,0,0));
+        chdischTimeEdits["Discharge Duration"]->setEnabled(false);
+        chdischTimeEdits["Discharge Duration"]->setTime(QTime(0,0,0));
+        if(loadStatus)  onLoadStatusChanged();
+        if(!ppathStatus) onPPathStatusChanged();
+        emit sigChargingCurrentStatusChanged(true);
+        chdischChargeTimer->start();
+    }
+    if(chdischCycleStartStep.state == ChDschDischarge)
+    {
+        chdischTimeEdits["Discharge Start Time"]->setEnabled(true);
+        chdischTimeEdits["Discharge Start Time"]->setTime(now);
+        chdischTimeEdits["Charge Start Time"]->setEnabled(false);
+        chdischTimeEdits["Charge Start Time"]->setTime(QTime(0,0,0));
+        chdischTimeEdits["Discharge Duration"]->setEnabled(true);
+        chdischTimeEdits["Discharge Duration"]->setTime(QTime(0,0,0));
+        chdischTimeEdits["Charge Duration"]->setEnabled(false);
+        chdischTimeEdits["Charge Duration"]->setTime(QTime(0,0,0));
+        if(!ppathStatus) onPPathStatusChanged();
+        if(!loadStatus)
+        {
+            onLoadStatusChanged();
+            //This is required because of hardware glitch
+            onResetProtection();
+        }
+        chdischDischargeStart();
+        chdischDischargeTimer->start();
+    }
+}
+
+void EnergyControlWnd::chdischStartCycleStepsNow()
+{
+    emit sigChDschTimingInfo(QString("Cycle %1 start: %2")
+            .arg(chdischGlobalCycleNo).arg(QTime::currentTime().toString("hh:mm:ss")));
+    for(int i = 0; i < 4; i++) chdischCycleSteps[i].status = StepUnknown;
+    chdischCurrentStepIndex = 0;
+    chdischStartStep();
+    chdischCycleSteps[chdischCurrentStepIndex].status = StepOngoing;
+    chdischUpdateCycleStatusSteps(chdischCycleSteps);
+}
+
+void EnergyControlWnd::chdischBeginCountedCycle()
+{
+    /* Reset step bookkeeping immediately so no out-of-range index lingers while
+       an (asynchronous) file roll is in progress. */
+    for(int i = 0; i < 4; i++) chdischCycleSteps[i].status = StepUnknown;
+    chdischCurrentStepIndex = 0;
+
+    chdischGlobalCycleNo += 1;
+
+    if(chdischUseCycleTable && chdischWriteEachCycleSeparate)
+    {
+        /* Timed file roll between cycles: pause -> settle -> stop+new dir ->
+           settle -> start acquisition -> apply params -> start cycle steps.
+           Driven by chdischCycleRollTimer / onChdischCycleRollTick. */
+        chdischRollCycleNo = chdischGlobalCycleNo;
+        chdischRollPhase = 0;
+        chdischSetCycleStatus(QString("Cycle %1: pausing acquisition, settling...").arg(chdischRollCycleNo));
+        emit sigChDschAcqControl(CHDSCH_ACQ_PAUSE, chdischRollCycleNo);
+        chdischCycleRollTimer->start(chdischCycleRollDelayMs);
+        return;
+    }
+
+    /* Single-file mode (or table disabled): no roll, no waits. */
+    if(chdischUseCycleTable && chdischProgramRowIndex < chdischProgram.size())
+    {
+        chdischApplyCycleParams(chdischProgram[chdischProgramRowIndex]);
+    }
+    chdischSetCycleStatus(QString("Cycle %1: running").arg(chdischGlobalCycleNo));
+    chdischStartCycleStepsNow();
+}
+
+void EnergyControlWnd::onChdischCycleRollTick()
+{
+    if(!chdischStartStopStatus) return;
+
+    if(chdischRollPhase == 0)
+    {
+        /* Pause elapsed -> stop acquisition and create the new cycle directory. */
+        chdischRollPhase = 1;
+        chdischSetCycleStatus(QString("Cycle %1: stopping, creating directory, settling...").arg(chdischRollCycleNo));
+        emit sigChDschAcqControl(CHDSCH_ACQ_STOPDIR, chdischRollCycleNo);
+        chdischCycleRollTimer->start(chdischCycleRollDelayMs);
+        return;
+    }
+
+    /* Settle elapsed -> start acquisition, then start init action or cycle. */
+    emit sigChDschAcqControl(CHDSCH_ACQ_START, chdischRollCycleNo);
+
+    if(chdischRollForInit)
+    {
+        chdischRollForInit = false;
+        chdischSetCycleStatus("Init: running");
+        chdischStartInitAction();
+        return;
+    }
+
+    chdischSetCycleStatus(QString("Cycle %1: starting acquisition...").arg(chdischRollCycleNo));
+
+    if(chdischUseCycleTable && chdischProgramRowIndex < chdischProgram.size())
+    {
+        chdischApplyCycleParams(chdischProgram[chdischProgramRowIndex]);
+    }
+
+    chdischSetCycleStatus(QString("Cycle %1: running").arg(chdischRollCycleNo));
+    chdischStartCycleStepsNow();
+}
+
+QString EnergyControlWnd::chdischProgramInfoString()
+{
+    QString s;
+    s += "-------\r\n";
+    s += "Cycle program: enabled\r\n";
+    s += QString("Init step: %1\r\n").arg(chdischInitEnabled ? "enabled" : "disabled");
+    if(chdischInitEnabled)
+        s += QString("Init direction: %1\r\n").arg(chdischInitState == ChDschCharge ? "Charge" : "Discharge");
+    s += QString("Write each cycle separate: %1\r\n").arg(chdischWriteEachCycleSeparate ? 1 : 0);
+    s += QString("Cycle program rows: %1\r\n").arg(chdischProgram.size());
+
+    int globalNo = 0;
+    for(int r = 0; r < chdischProgram.size(); r++)
+    {
+        const ChDschCycleDef& d = chdischProgram[r];
+        for(int k = 0; k < d.repeat; k++)
+        {
+            globalNo++;
+            s += QString("Cycle %1 dir: Cycles/Cycle%1\r\n").arg(globalNo);
+            s += QString("Cycle %1 row: %2\r\n").arg(globalNo).arg(r + 1);
+            s += QString("Cycle %1 charge current [mA]: %2\r\n").arg(globalNo).arg(d.chargeCurrent);
+            s += QString("Cycle %1 term voltage [V]: %2\r\n").arg(globalNo).arg(d.termVoltage);
+            s += QString("Cycle %1 term current [pct]: %2\r\n").arg(globalNo).arg(d.termCurrent);
+            s += QString("Cycle %1 discharge profile: %2\r\n").arg(globalNo).arg(d.dischargeProfile);
+            s += QString("Cycle %1 charge relax: %2\r\n").arg(globalNo).arg(d.chargeRelax);
+            s += QString("Cycle %1 discharge relax: %2\r\n").arg(globalNo).arg(d.dischargeRelax);
+        }
+    }
+    s += QString("Cycles total: %1\r\n").arg(globalNo);
+    return s;
+}
+
+void EnergyControlWnd::chdischSaveProgramToSettings()
+{
+    QSettings settings;
+    QJsonArray arr;
+    if(chdischCycleTable)
+    {
+        for(int row = 0; row < chdischCycleTable->rowCount(); row++)
+        {
+            QJsonObject obj;
+            obj["chargeCurrent"] = chdischCycleTable->item(row, 1) ? chdischCycleTable->item(row, 1)->text().toInt() : 0;
+            obj["termVoltage"]   = chdischCycleTable->item(row, 2) ? chdischCycleTable->item(row, 2)->text().toDouble() : 0.0;
+            QComboBox* termCombo = qobject_cast<QComboBox*>(chdischCycleTable->cellWidget(row, 3));
+            obj["termCurrent"]   = termCombo ? termCombo->currentData().toInt() : 0;
+            QTimeEdit* chargeRelaxEdit = qobject_cast<QTimeEdit*>(chdischCycleTable->cellWidget(row, 4));
+            obj["chargeRelax"]   = chargeRelaxEdit ? chargeRelaxEdit->time().toString("hh:mm:ss") : QString("00:00:00");
+            QComboBox* profileCombo = qobject_cast<QComboBox*>(chdischCycleTable->cellWidget(row, 5));
+            obj["dischargeProfile"] = profileCombo ? profileCombo->currentText() : QString();
+            QTimeEdit* dischargeRelaxEdit = qobject_cast<QTimeEdit*>(chdischCycleTable->cellWidget(row, 6));
+            obj["dischargeRelax"] = dischargeRelaxEdit ? dischargeRelaxEdit->time().toString("hh:mm:ss") : QString("00:00:00");
+            obj["repeat"]        = chdischCycleTable->item(row, 7) ? chdischCycleTable->item(row, 7)->text().toInt() : 1;
+            arr.append(obj);
+        }
+    }
+    settings.setValue("EnergyControl/CycleProgram", QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+    settings.setValue("EnergyControl/UseCycleTable", chdischUseCycleTable);
+    settings.setValue("EnergyControl/WriteEachCycleSeparate", chdischWriteEachCycleSeparate);
+    settings.setValue("EnergyControl/CycleRollDelayMs", chdischCycleRollDelayMs);
+}
+
+void EnergyControlWnd::chdischLoadProgramFromSettings()
+{
+    QSettings settings;
+
+    chdischUseCycleTable = settings.value("EnergyControl/UseCycleTable", false).toBool();
+    chdischWriteEachCycleSeparate = settings.value("EnergyControl/WriteEachCycleSeparate", true).toBool();
+    chdischCycleRollDelayMs = settings.value("EnergyControl/CycleRollDelayMs", 0).toInt();
+    if(chdischRollDelaySpin)
+    {
+        chdischRollDelaySpin->blockSignals(true);
+        chdischRollDelaySpin->setValue(chdischCycleRollDelayMs / 1000);
+        chdischRollDelaySpin->blockSignals(false);
+    }
+
+    if(chdischCheckBox.contains("Use Cycle Table"))
+    {
+        chdischCheckBox["Use Cycle Table"]->blockSignals(true);
+        chdischCheckBox["Use Cycle Table"]->setChecked(chdischUseCycleTable);
+        chdischCheckBox["Use Cycle Table"]->blockSignals(false);
+    }
+    if(chdischCheckBox.contains("Write Each Cycle To Separate File"))
+    {
+        chdischCheckBox["Write Each Cycle To Separate File"]->blockSignals(true);
+        chdischCheckBox["Write Each Cycle To Separate File"]->setChecked(chdischWriteEachCycleSeparate);
+        chdischCheckBox["Write Each Cycle To Separate File"]->blockSignals(false);
+    }
+
+    if(chdischCycleTable)
+    {
+        chdischCycleTable->blockSignals(true);
+        while(chdischCycleTable->rowCount() > 0) chdischCycleTable->removeRow(0);
+
+        QJsonDocument doc = QJsonDocument::fromJson(settings.value("EnergyControl/CycleProgram").toString().toUtf8());
+        if(doc.isArray())
+        {
+            QJsonArray arr = doc.array();
+            for(const QJsonValue& v : arr)
+            {
+                QJsonObject obj = v.toObject();
+                chdischAddCycleRow(obj["chargeCurrent"].toInt(),
+                                   obj["termVoltage"].toDouble(),
+                                   obj["termCurrent"].toInt(),
+                                   obj["chargeRelax"].toString("00:00:00"),
+                                   obj["dischargeProfile"].toString(),
+                                   obj["dischargeRelax"].toString("00:00:00"),
+                                   obj["repeat"].toInt(1));
+            }
+        }
+        chdischCycleTable->blockSignals(false);
+    }
+}
+
+void EnergyControlWnd::onChdischUseCycleTableToggled(bool enabled)
+{
+    chdischUseCycleTable = enabled;
+    chdischSaveProgramToSettings();
+}
+
+void EnergyControlWnd::onChdischWriteEachCycleToggled(bool enabled)
+{
+    chdischWriteEachCycleSeparate = enabled;
+    chdischSaveProgramToSettings();
+}
+
+void EnergyControlWnd::onChdischAddCycleRowClicked()
+{
+    chdischRefreshCycleTableProfiles();
+    chdischAddCycleRow(100, 4.2, 0, "00:01:00", QString(), "00:01:00", 1);
+    chdischSaveProgramToSettings();
+}
+
+void EnergyControlWnd::onChdischRemoveCycleRowClicked()
+{
+    if(chdischCycleTable == nullptr) return;
+    int row = chdischCycleTable->currentRow();
+    if(row < 0) row = chdischCycleTable->rowCount() - 1;
+    if(row < 0) return;
+    chdischCycleTable->removeRow(row);
+    chdischRefreshCycleTableNumbers();
+    chdischSaveProgramToSettings();
+}
+
+void EnergyControlWnd::onChdischCycleTableChanged()
+{
+    chdischSaveProgramToSettings();
 }
