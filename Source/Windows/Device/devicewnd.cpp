@@ -72,6 +72,11 @@ DeviceWnd::DeviceWnd(QWidget *parent) :
     connect(energyControlWnd, SIGNAL(sigChargingTermCurrentChanged(unsigned int)), this, SLOT(onChargingTermCurrentChanged(unsigned int)));
     connect(energyControlWnd, SIGNAL(sigChargingTermVoltageChanged(float)), this, SLOT(onChargingTermVoltageChanged(float)));
     connect(energyControlWnd, SIGNAL(sigChDschWriteToFileToogled(bool)), this, SLOT(onChDschSaveToFileChanged(bool)));
+    connect(energyControlWnd, &EnergyControlWnd::sigChDschAcqControl, this, &DeviceWnd::sigChDschAcqControl);
+    connect(energyControlWnd, &EnergyControlWnd::sigChDschProgramInfo, this, &DeviceWnd::sigChDschProgramInfo);
+    connect(energyControlWnd, &EnergyControlWnd::sigChDschTimingInfo, this, &DeviceWnd::sigChDschTimingInfo);
+    connect(energyControlWnd, &EnergyControlWnd::sigChDschInitActive, this, &DeviceWnd::sigChDschInitActive);
+    connect(energyControlWnd, &EnergyControlWnd::sigChDschDischargeActive, this, &DeviceWnd::sigChDschDischargeActive);
 
 
 

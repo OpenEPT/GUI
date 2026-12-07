@@ -2,6 +2,7 @@
 #include "stdio.h"
 #include "device.h"
 #include <QtMath>
+#include <QDateTime>
 
 Device::Device(QObject *parent, ApplicationParameters* params, unsigned int deviceID)
     : QObject{parent}
@@ -16,6 +17,9 @@ Device::Device(QObject *parent, ApplicationParameters* params, unsigned int devi
     controlLink             = NULL;
     streamLink              = NULL;
     statusLink              = NULL;
+    statusKeepaliveWatchdog = new QTimer(this);
+    statusKeepaliveWatchdog->setInterval(45000);
+    connect(statusKeepaliveWatchdog, &QTimer::timeout, this, &Device::onStatusKeepaliveTimeout);
     energyPointLink         = NULL;
     dataProcessing          = new DataProcessing();
     energyPointProcessing   = new EPProcessing();
@@ -230,6 +234,8 @@ bool Device::establishStatusLink(QString ip)
         m_params->setParamInitialized("statusLinkPort",false);
         return false;
     }
+
+    if(statusKeepaliveWatchdog) statusKeepaliveWatchdog->start();
 
     return true;
 }
@@ -2174,12 +2180,37 @@ void Device::onStatusLinkNewDeviceAdded(QString aDeviceIP)
     emit sigStatusLinkNewDeviceAdded(aDeviceIP);
 }
 
+void Device::onStatusKeepaliveTimeout()
+{
+    /* No status-link traffic (incl. keepalive) within the watchdog window.
+       Report only once per down episode to avoid flooding the log over long
+       (multi-day) outages; recovery is announced from onStatusLinkNewMessageReceived. */
+    if(statusKeepaliveStaleReported) return;
+    statusKeepaliveStaleReported = true;
+    emit sigStatusLinkStale();
+}
+
 void Device::onStatusLinkNewMessageReceived(QString aDeviceIP, QString aMessage)
 {
+    /* Any traffic on the status link proves it is alive -> re-arm the watchdog
+       and, if we had reported it stale, announce recovery once. */
+    if(statusKeepaliveWatchdog) statusKeepaliveWatchdog->start();
+    if(statusKeepaliveStaleReported)
+    {
+        statusKeepaliveStaleReported = false;
+        emit sigStatusLinkRecovered();
+    }
+
     QStringList messages = aMessage.split("\r\n", Qt::SkipEmptyParts);
 
     for (const QString &message : messages)
     {
+        /* Firmware status-link keepalive probe - silently ignored. It still
+           re-armed the watchdog (at the top of this function), so a healthy
+           link produces no log; only a stale/lost link is reported. */
+        if (message.contains("__ka__"))
+            continue;
+
         if (!message.isEmpty() && message[0] == 1)  // First character '1'
         {
             QString content = message.mid(1).trimmed();  // Skip first character and trim

@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include "Links/controllink.h"
 #include "Links/statuslink.h"
 #include "Links/streamlink.h"
@@ -226,6 +227,8 @@ signals:
     void        sigControlLinkDisconnected();
     void        sigStatusLinkNewDeviceAdded(QString aDeviceIP);
     void        sigStatusLinkNewMessageReceived(QString aDeviceIP, QString aMessage);
+    void        sigStatusLinkStale();
+    void        sigStatusLinkRecovered();
     void        sigNewResponseReceived(QString response, bool executionStatus);
 
     void        sigResolutionObtained(QString resolution);
@@ -297,6 +300,7 @@ public slots:
 private slots:
     void        onStatusLinkNewDeviceAdded(QString aDeviceIP);
     void        onStatusLinkNewMessageReceived(QString aDeviceIP, QString aMessage);
+    void        onStatusKeepaliveTimeout();
     void        onEPLinkNewDeviceAdded(QString aDeviceIP);
     void        onEPLinkNewMessageReceived(QString aDeviceIP, QString aMessage);
     void        onNewVoltageCurrentSamplesReceived(QVector<double> voltage, QVector<double> current, QVector<double> voltageKeys, QVector<double> currentKeys);
@@ -325,6 +329,8 @@ private:
     StatusLink*                     statusLink;
     StreamLink*                     streamLink;
     QString                         streamInterfaceIp;
+    QTimer*                         statusKeepaliveWatchdog = nullptr;
+    bool                            statusKeepaliveStaleReported = false;
     EDLink*                         energyPointLink;
     DataProcessing*                 dataProcessing;
     ChargingAnalysis*               chargingAnalysis;

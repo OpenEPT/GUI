@@ -18,6 +18,7 @@
 #include <QRadioButton>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QSpinBox>
 #include <QTableWidget>
 #include <QFileDialog>
 #include "Processing/waveform.h"
@@ -87,6 +88,16 @@ enum StepStatus {
 struct ChDschCycleStep {
     ChDschState state;
     StepStatus status;
+};
+
+struct ChDschCycleDef {
+    int     chargeCurrent;      // mA
+    double  termVoltage;        // V
+    int     termCurrent;        // % (0 = Disabled, 5, 10, 20)
+    QString chargeRelax;        // "hh:mm:ss"
+    QString dischargeProfile;   // library wave name
+    QString dischargeRelax;     // "hh:mm:ss"
+    int     repeat;             // number of times this cycle repeats
 };
 
 namespace Ui {
@@ -171,6 +182,11 @@ signals:
     void sigChargingCurrentStatusChanged(bool start);
 
     void sigChDschWriteToFileToogled(bool state);
+    void sigChDschAcqControl(int action, int cycleNumber);
+    void sigChDschProgramInfo(QString info);
+    void sigChDschTimingInfo(QString line);
+    void sigChDschInitActive(bool active);
+    void sigChDschDischargeActive(bool active);
 
     void sigResetProtection();
 
@@ -214,6 +230,12 @@ private slots:
     void onChDschDischargeTimerTimeout();
     void onChdischDirectionChanged();
     void onChdischInitToggled(bool enabled);
+    void onChdischUseCycleTableToggled(bool enabled);
+    void onChdischWriteEachCycleToggled(bool enabled);
+    void onChdischAddCycleRowClicked();
+    void onChdischRemoveCycleRowClicked();
+    void onChdischCycleTableChanged();
+    void onChdischCycleRollTick();
     void onChDschProfileChanged(const QString &profile);
     void onChDschConfigSet();
     void onChDschNextStep();
@@ -326,6 +348,21 @@ private:
     ChDschState  chdischInitState;
     QLabel*      chdischInitLabel = nullptr;
     QLabel*      chdischInitArrow = nullptr;
+
+    QTableWidget* chdischCycleTable = nullptr;
+    bool         chdischUseCycleTable = false;
+    bool         chdischWriteEachCycleSeparate = true;
+    QVector<ChDschCycleDef> chdischProgram;
+    int          chdischProgramRowIndex = 0;
+    int          chdischProgramRepeatDone = 0;
+    int          chdischGlobalCycleNo = 0;
+    QTimer*      chdischCycleRollTimer = nullptr;
+    int          chdischRollPhase = 0;
+    int          chdischRollCycleNo = 0;
+    bool         chdischRollForInit = false;
+    int          chdischCycleRollDelayMs = 0;
+    QSpinBox*    chdischRollDelaySpin = nullptr;
+    QLabel*      chdischCycleStatusLabel = nullptr;
     QMap<QString, QLabel*> chdischCycleDirectionLabels;
     QTimer*      chdischChargeTimer;
     QTimer*      chdischDischargeTimer;
@@ -391,6 +428,19 @@ private:
     void         chdischInitDone();
     void         chdischUpdateInitLabel(StepStatus status);
     void         chdischCycleCompleted();
+    QWidget*     createCycleTableWidget();
+    void         chdischAddCycleRow(int chargeCurrent, double termVoltage, int termCurrent, const QString& chargeRelax, const QString& profile, const QString& dischargeRelax, int repeat);
+    void         chdischRefreshCycleTableNumbers();
+    void         chdischRefreshCycleTableProfiles();
+    void         chdischBuildProgramFromTable();
+    void         chdischApplyCycleParams(const ChDschCycleDef& def);
+    void         chdischBeginCountedCycle();
+    void         chdischStartCycleStepsNow();
+    void         chdischStartInitAction();
+    void         chdischSetCycleStatus(const QString& text);
+    void         chdischSaveProgramToSettings();
+    void         chdischLoadProgramFromSettings();
+    QString      chdischProgramInfoString();
 
 };
 

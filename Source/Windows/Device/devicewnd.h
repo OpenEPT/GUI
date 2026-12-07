@@ -216,6 +216,11 @@ signals:
     void            sigChargingTermVoltageChanged(float voltage);
     void            sigChargingCurrentStatusChanged(bool newState);
     void            sigChDschSaveToFileToggled(bool status);
+    void            sigChDschAcqControl(int action, int cycleNumber);
+    void            sigChDschProgramInfo(QString info);
+    void            sigChDschTimingInfo(QString line);
+    void            sigChDschInitActive(bool active);
+    void            sigChDschDischargeActive(bool active);
     void            sigPPathStatusChanged(bool status);
     void            sigBatteryStatusChanged(bool status);
     void            sigResetProtection();

@@ -1,5 +1,7 @@
 #include <QMessageBox>
 #include <QTimer>
+#include <QFile>
+#include <QTextStream>
 #include "Processing/batteryparamsextraction.h"
 
 #define DEVICECONTAINER_RELAX_SAMPLES_MAX      2000000
@@ -70,6 +72,13 @@ DeviceContainer::DeviceContainer(QObject *parent,
     chargeMarkerCharge = 0;
     chargeMarkerStartKey = 0;
     chargeMarkerLastKey = 0;
+    chdischInitActive = false;
+    initMarkerActive = false;
+    initMarkerStartPlaced = false;
+    initMarkerLastKey = 0;
+    dischargeMarkerActive = false;
+    dischargeMarkerStartPlaced = false;
+    dischargeMarkerLastKey = 0;
     chargeCycleCounter = 0;
     batteryParamsWnd = NULL;
     qRegisterMetaType<batteryparams_cycle_t>("batteryparams_cycle_t");
@@ -136,6 +145,17 @@ DeviceContainer::DeviceContainer(QObject *parent,
     connect(deviceWnd,  SIGNAL(sigChargingTermCurrentChanged(unsigned int)),        this, SLOT(onDeviceWndChargingTermCurrentSetValue(unsigned int)));
     connect(deviceWnd,  SIGNAL(sigChargingTermVoltageChanged(float)),               this, SLOT(onDeviceWndChargingTermVoltageSetValue(float)));
     connect(deviceWnd,  SIGNAL(sigChDschSaveToFileToggled(bool)),                   this, SLOT(onDeviceWndChDschSaveToFileChanged(bool)));
+    connect(deviceWnd,  SIGNAL(sigChDschAcqControl(int,int)),                       this, SLOT(onDeviceWndChDschAcqControl(int,int)));
+    connect(deviceWnd,  SIGNAL(sigChDschProgramInfo(QString)),                      this, SLOT(onDeviceWndChDschProgramInfo(QString)));
+    connect(deviceWnd,  &DeviceWnd::sigChDschTimingInfo, this, [this](QString line){
+        if(consumptionProfileNameSet) fileProcessing->appendSummaryFile(line);
+    });
+    connect(device,     SIGNAL(sigStatusLinkStale()),                               this, SLOT(onDeviceStatusLinkStale()));
+    connect(device,     &Device::sigStatusLinkRecovered, this, [this](){
+        log->printLogMessage("Status link recovered (keepalive/traffic resumed)", LOG_MESSAGE_TYPE_INFO);
+    });
+    connect(deviceWnd,  SIGNAL(sigChDschInitActive(bool)),                          this, SLOT(onDeviceWndChDschInitActive(bool)));
+    connect(deviceWnd,  SIGNAL(sigChDschDischargeActive(bool)),                     this, SLOT(onDeviceWndChDschDischargeActive(bool)));
 
     /*Device signals*/
     connect(device,     SIGNAL(sigControlLinkConnected()),                          this, SLOT(onDeviceControlLinkConnected()));
@@ -658,6 +678,40 @@ void DeviceContainer::onDeviceControlLinkConnected()
     }
 }
 
+void DeviceContainer::onDeviceWndChDschProgramInfo(QString info)
+{
+    /* Persist the cycle program into the top-level profile OpenEPT.txt so the
+       Data Analyzer can map each Cycle<N> directory to its parameters. Written
+       directly (not via fileProcessing, whose target is re-pointed per cycle). */
+    if(!consumptionProfileNameSet)
+    {
+        log->printLogMessage("Cycle program not recorded: no consumption profile set", LOG_MESSAGE_TYPE_WARNING);
+        return;
+    }
+
+    QString deviceName;
+    device->getName(&deviceName);
+    QString wsPath = m_AppParamsRef->getParamValue("workspacePath");
+    QString path = wsPath + "/" + deviceName + "/" + consumptionProfileName + "/OpenEPT.txt";
+
+    QFile f(path);
+    if(!f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Append))
+    {
+        log->printLogMessage("Unable to write cycle program to " + path, LOG_MESSAGE_TYPE_ERROR);
+        return;
+    }
+    QTextStream out(&f);
+    out << info;
+    f.close();
+
+    log->printLogMessage("Cycle program recorded to profile OpenEPT.txt", LOG_MESSAGE_TYPE_INFO);
+}
+
+void DeviceContainer::onDeviceStatusLinkStale()
+{
+    log->printLogMessage("Status link stale: no keepalive/traffic within watchdog window - link may be down (auto-reconnecting on device)", LOG_MESSAGE_TYPE_WARNING);
+}
+
 void DeviceContainer::onDeviceStatusLinkNewDeviceAdded(QString aDeviceIP)
 {
     log->printLogMessage("Status link successfully establish with device(IP: " + aDeviceIP + ")", LOG_MESSAGE_TYPE_INFO);
@@ -1165,7 +1219,7 @@ void DeviceContainer::onDeviceWndChargingCurrentSetStatus(bool status)
     if(ok)
         deviceWnd->setChargingCurrentStatus(status);
 
-    if(chargeMarkersEnabled)
+    if(chargeMarkersEnabled && !chdischInitActive)
     {
         if(status)
         {
@@ -1234,6 +1288,110 @@ void DeviceContainer::onDeviceWndChDschSaveToFileChanged(bool saveToFile)
 
     log->printLogMessage("Write samples to file set to: " + QString(writeSamplesToFileEnabled ? "Enabled": "Disabled"), LOG_MESSAGE_TYPE_INFO);
 
+}
+
+void DeviceContainer::onDeviceWndChDschAcqControl(int action, int cycleNumber)
+{
+    /* Timed per-cycle file separation driven by EnergyControlWnd:
+       action 0 = pause acquisition, 1 = stop + create Cycles/Cycle<N> + open,
+       2 = start acquisition. Markers are untouched. The acquisition pause/stop/
+       start always runs; only the new-directory/file step needs a profile. */
+    switch(action)
+    {
+    case 0: /* pause - emulate the Pause button */
+        if(deviceWnd) deviceWnd->onPauseAcquisition();
+        log->printLogMessage("Cycle " + QString::number(cycleNumber) + ": acquisition paused (as Pause button)", LOG_MESSAGE_TYPE_INFO);
+        break;
+
+    case 1: /* stop (emulate Stop button: clears charts/markers) + new directory */
+    {
+        if(deviceWnd) deviceWnd->onStopAcquisiton();
+        log->printLogMessage("Cycle " + QString::number(cycleNumber) + ": acquisition stopped (as Stop button, buffer/markers cleared)", LOG_MESSAGE_TYPE_INFO);
+
+        if(!consumptionProfileNameSet)
+        {
+            log->printLogMessage("Cycle " + QString::number(cycleNumber) + ": no consumption profile set, cannot create per-cycle directory. Set a profile name and enable Save to file.", LOG_MESSAGE_TYPE_WARNING);
+            break;
+        }
+
+        QString fullPath;
+        QString deviceName;
+        device->getName(&deviceName);
+        /* cycleNumber == 0 is the uncounted Init phase -> its own "Init" folder. */
+        QString subDir = (cycleNumber == 0)
+            ? (deviceName + "/" + consumptionProfileName + "/Init")
+            : (deviceName + "/" + consumptionProfileName + "/Cycles/Cycle" + QString::number(cycleNumber));
+        if(!createSubDir(subDir, fullPath))
+        {
+            log->printLogMessage("Unable to create directory for cycle " + QString::number(cycleNumber), LOG_MESSAGE_TYPE_WARNING);
+        }
+        if(!fileProcessing->open(FILEPROCESSING_TYPE_SAMPLES, fullPath))
+        {
+            log->printLogMessage("Unable to open samples log file for cycle " + QString::number(cycleNumber), LOG_MESSAGE_TYPE_ERROR);
+        }
+        else
+        {
+            log->printLogMessage("Cycle " + QString::number(cycleNumber) + " data directory created: " + subDir, LOG_MESSAGE_TYPE_INFO);
+        }
+        /* Fresh directory for this cycle -> the Start below must not prompt an
+           overwrite dialog. */
+        consumptionProfileNameExists = false;
+        break;
+    }
+
+    case 2: /* start - emulate the Start button */
+        if(deviceWnd) deviceWnd->onStartAcquisition();
+        log->printLogMessage("Cycle " + QString::number(cycleNumber) + ": acquisition started (as Start button)", LOG_MESSAGE_TYPE_INFO);
+        break;
+
+    default:
+        break;
+    }
+}
+
+void DeviceContainer::onDeviceWndChDschInitActive(bool active)
+{
+    /* The init step is uncounted and must carry its own "Init Start/Init Stop"
+       markers instead of the charge/discharge ones, and must not be counted as
+       a charge cycle. */
+    chdischInitActive = active;
+
+    if(active)
+    {
+        initMarkerActive = true;
+        initMarkerStartPlaced = false;
+        initMarkerLastKey = 0;
+    }
+    else if(initMarkerActive)
+    {
+        initMarkerActive = false;
+        if(initMarkerStartPlaced)
+        {
+            deviceWnd->plotConsumptionEBPWithName(0, initMarkerLastKey, "Init Stop");
+            if(writeSamplesToFileEnabled) fileProcessing->appendEPQueued("Init Stop", (int)initMarkerLastKey);
+        }
+    }
+}
+
+void DeviceContainer::onDeviceWndChDschDischargeActive(bool active)
+{
+    /* Explicit "Discharge Start"/"Discharge Stop" markers for the cycle's
+       discharge step. */
+    if(active)
+    {
+        dischargeMarkerActive = true;
+        dischargeMarkerStartPlaced = false;
+        dischargeMarkerLastKey = 0;
+    }
+    else if(dischargeMarkerActive)
+    {
+        dischargeMarkerActive = false;
+        if(dischargeMarkerStartPlaced)
+        {
+            deviceWnd->plotConsumptionEBPWithName(0, dischargeMarkerLastKey, "Discharge Stop");
+            if(writeSamplesToFileEnabled) fileProcessing->appendEPQueued("Discharge Stop", (int)dischargeMarkerLastKey);
+        }
+    }
 }
 
 void DeviceContainer::onDeviceWndGetBDContent()
@@ -1384,6 +1542,38 @@ void DeviceContainer::onDeviceNewVoltageCurrentSamplesReceived(QVector<double> v
             }
             chargeMarkerCharge += current[i] * (currentKeys[i] - chargeMarkerLastKey) / 3600000.0;
             chargeMarkerLastKey = currentKeys[i];
+        }
+    }
+
+    if(initMarkerActive)
+    {
+        for(int i = 0; i < currentKeys.size(); i++)
+        {
+            if(!initMarkerStartPlaced)
+            {
+                initMarkerLastKey = currentKeys[i];
+                initMarkerStartPlaced = true;
+                deviceWnd->plotConsumptionEBPWithName(0, initMarkerLastKey, "Init Start");
+                if(writeSamplesToFileEnabled) fileProcessing->appendEPQueued("Init Start", (int)initMarkerLastKey);
+                continue;
+            }
+            initMarkerLastKey = currentKeys[i];
+        }
+    }
+
+    if(dischargeMarkerActive)
+    {
+        for(int i = 0; i < currentKeys.size(); i++)
+        {
+            if(!dischargeMarkerStartPlaced)
+            {
+                dischargeMarkerLastKey = currentKeys[i];
+                dischargeMarkerStartPlaced = true;
+                deviceWnd->plotConsumptionEBPWithName(0, dischargeMarkerLastKey, "Discharge Start");
+                if(writeSamplesToFileEnabled) fileProcessing->appendEPQueued("Discharge Start", (int)dischargeMarkerLastKey);
+                continue;
+            }
+            dischargeMarkerLastKey = currentKeys[i];
         }
     }
 
