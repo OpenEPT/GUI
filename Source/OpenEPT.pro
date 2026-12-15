@@ -51,6 +51,8 @@ SOURCES += \
     Windows/About/aboutwnd.cpp \
     Windows/About/updatechecker.cpp \
     Windows/BatteryParams/batterycyclewnd.cpp \
+    Windows/BatteryParams/batteryfullcyclewnd.cpp \
+    Windows/BatteryParams/multicycleanalysiswnd.cpp \
     Windows/BatteryParams/batteryfitintervalwnd.cpp \
     Windows/BatteryParams/batteryfitqualitywnd.cpp \
     Windows/BatteryParams/batteryparamsbarwnd.cpp \
@@ -65,6 +67,7 @@ SOURCES += \
     Windows/Console/consolewnd.cpp \
     Windows/DataAnalyzer/dataanalyzer.cpp \
     Windows/DataAnalyzer/dataanalyzerprofile.cpp \
+    Windows/DataAnalyzer/multicycleprofile.cpp \
     Windows/DataAnalyzer/dataanalyzerstatistics.cpp \
     Windows/Device/calibrationwnd.cpp \
     Windows/Device/autocalibrationwnd.cpp \
@@ -108,6 +111,8 @@ HEADERS += \
     Windows/About/aboutwnd.h \
     Windows/About/updatechecker.h \
     Windows/BatteryParams/batterycyclewnd.h \
+    Windows/BatteryParams/batteryfullcyclewnd.h \
+    Windows/BatteryParams/multicycleanalysiswnd.h \
     Windows/BatteryParams/batteryfitintervalwnd.h \
     Windows/BatteryParams/batteryfitqualitywnd.h \
     Windows/BatteryParams/batteryparamsbarwnd.h \
@@ -122,6 +127,7 @@ HEADERS += \
     Windows/Console/consolewnd.h \
     Windows/DataAnalyzer/dataanalyzer.h \
     Windows/DataAnalyzer/dataanalyzerprofile.h \
+    Windows/DataAnalyzer/multicycleprofile.h \
     Windows/DataAnalyzer/dataanalyzerworker.h \
     Windows/DataAnalyzer/dataanalyzerstatistics.h \
     Windows/Device/calibrationwnd.h \

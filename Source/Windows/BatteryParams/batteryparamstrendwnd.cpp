@@ -27,7 +27,8 @@ BatteryParamsTrendWnd::BatteryParamsTrendWnd(QWidget *parent) :
     resize(900, 550);
 }
 
-void BatteryParamsTrendWnd::setTrends(QString title, QString yLabel, QVector<batteryparams_trend_t> trends)
+void BatteryParamsTrendWnd::setTrends(QString title, QString yLabel, QVector<batteryparams_trend_t> trends,
+                                      QString xLabel, bool xReversed)
 {
     setWindowTitle(title);
 
@@ -42,7 +43,8 @@ void BatteryParamsTrendWnd::setTrends(QString title, QString yLabel, QVector<bat
 
     plot->setTitle(title);
     plot->setYLabel(yLabel);
-    plot->setXReversed(true);
+    plot->setXLabel(xLabel);
+    plot->setXReversed(xReversed);
 
     for(int i = 0; i < trends.size(); i++)
     {

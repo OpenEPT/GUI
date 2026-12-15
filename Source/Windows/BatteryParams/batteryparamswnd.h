@@ -19,6 +19,7 @@
 
 #include "Processing/batteryparamsextraction.h"
 #include "batterycyclewnd.h"
+#include "batteryfullcyclewnd.h"
 #include "batteryparamssettingsdlg.h"
 #include "batteryfitintervalwnd.h"
 #include "batteryfitqualitywnd.h"
@@ -42,9 +43,20 @@ public:
     void                addCycles(QVector<batteryparams_cycle_t> newCycles, QProgressDialog *progressDialog);
     void                addChargeCycles(QVector<batteryparams_charge_cycle_t> newCharges);
 
+    void                setMultiCycleMode(bool enabled);
+    void                setCycleList(const QStringList &labels, int current);
+    int                 selectedCycleListIndex() const;
+    void                setFullCycleData(const QVector<double> &voltage, const QVector<double> &voltageKeys,
+                                         const QVector<double> &current, const QVector<double> &currentKeys,
+                                         const QVector<QPair<QString, int>> &markers);
+    void                setChargeOcvCurve(const QVector<double> &soc, const QVector<double> &ocv);
+
 signals:
     void                sigSettingsChanged(batteryparams_settings_t settings);
     void                sigPointsStored(QVector<QPair<QString, double>> markers);
+    void                sigCycleSelectionChanged(int cycleListIndex);
+    void                sigFullMarkersSaved(QVector<QPair<QString, int>> markers);
+    void                sigMultiCycleAnalysisRequested();
 
 public slots:
     void                onCycleStarted(unsigned int index, double key);
@@ -75,6 +87,7 @@ private slots:
     void                onSweepRequested(batteryfitinterval_sweep_t mode, double fixedValue,
                                          double from, double to, int steps, bool compare);
     void                onCycleSelected(int row, int column);
+    void                onCycleSelectorChanged(int index);
     void                onCycleContextMenu(const QPoint &pos);
     void                onSaveNewCycles();
     void                onCycleUpdated(batteryparams_cycle_t cycle);
@@ -82,6 +95,11 @@ private slots:
 private:
     QLabel             *statusLabel;
     QLabel             *liveStatusLabel;
+
+    QLabel             *cycleSelectorLabel;
+    QComboBox          *cycleSelectorCombo;
+    bool                multiCycleMode;
+    QAction            *multiCycleAnalysisAction;
 
     QAction            *configAction;
     QAction            *statisticsAction;
@@ -99,6 +117,7 @@ private:
     BatteryParamsTrendWnd    *graphResistance;
     BatteryParamsTrendWnd    *graphCapacitance;
     BatteryParamsTrendWnd    *graphOcv;
+    BatteryParamsTrendWnd    *graphIncCapacity;
     BatteryParamsTrendWnd    *graphRelaxation;
 
     QWidget            *analysisWnd;
@@ -133,6 +152,7 @@ private:
     QAtomicInt          analyzeCancel;
     QVector<batteryparams_cycle_t> pendingCycles;
     BatteryCycleWnd    *cycleWnd;
+    BatteryFullCycleWnd *fullCycleWnd;
     QVector<int>        fittedPositions;
     QVector<batteryparams_cycle_t> fittedOriginals;
 
@@ -141,12 +161,16 @@ private:
     QVector<batteryparams_trend_t> buildResistanceTrends();
     QVector<batteryparams_trend_t> buildCapacitanceTrends();
     QVector<batteryparams_trend_t> buildOcvTrends();
+    QVector<batteryparams_trend_t> buildIncCapacityTrends();
     QVector<batteryparams_trend_t> buildRelaxationTrends();
     bool                connectedToCycleWnd;
     bool                connectedToFitIntervalWnd;
 
     QString             profileName;
     QVector<batteryparams_cycle_t> cycles;
+    QVector<double>     chargeOcvSoc;
+    QVector<double>     chargeOcvVal;
+    double              incCapacityDvMv;
 
     QTableWidgetItem*   createItem(QString text);
     void                addCycleRow(batteryparams_cycle_t cycle);

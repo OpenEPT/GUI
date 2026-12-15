@@ -27,7 +27,8 @@ class BatteryParamsTrendWnd : public QWidget
 public:
     explicit            BatteryParamsTrendWnd(QWidget *parent = nullptr);
 
-    void                setTrends(QString title, QString yLabel, QVector<batteryparams_trend_t> trends);
+    void                setTrends(QString title, QString yLabel, QVector<batteryparams_trend_t> trends,
+                                  QString xLabel = "SoC [%]", bool xReversed = true);
     void                setPlotSettings(batteryparams_plot_settings_t settings);
 
 private slots:

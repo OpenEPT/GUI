@@ -54,6 +54,16 @@ BatteryParamsWnd::BatteryParamsWnd(QWidget *parent) :
     topLayout->addWidget(statusLabel);
     topLayout->addStretch();
 
+    multiCycleMode = false;
+    cycleSelectorLabel = new QLabel("Cycle:", this);
+    cycleSelectorCombo = new QComboBox(this);
+    cycleSelectorCombo->setMinimumWidth(240);
+    cycleSelectorLabel->hide();
+    cycleSelectorCombo->hide();
+    topLayout->addWidget(cycleSelectorLabel);
+    topLayout->addWidget(cycleSelectorCombo);
+    connect(cycleSelectorCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onCycleSelectorChanged(int)));
+
     liveStatusLabel = new QLabel(this);
     liveStatusLabel->setStyleSheet("QLabel { background-color: #eef3fb; border: 1px solid #b7c7e0; border-radius: 4px; padding: 6px; }");
     liveStatusLabel->setTextFormat(Qt::RichText);
@@ -78,7 +88,9 @@ BatteryParamsWnd::BatteryParamsWnd(QWidget *parent) :
     graphResistance = NULL;
     graphCapacitance = NULL;
     graphOcv = NULL;
+    graphIncCapacity = NULL;
     graphRelaxation = NULL;
+    incCapacityDvMv = 20.0;
     analysisWnd = NULL;
 
     QToolBar *toolBar = new QToolBar(this);
@@ -92,6 +104,11 @@ BatteryParamsWnd::BatteryParamsWnd(QWidget *parent) :
 
     statisticsAction = toolBar->addAction(QIcon(":/images/NewSet/analysis.png"), "Statistics");
     statisticsAction->setToolTip("Charge and discharge capacity and other summary figures");
+
+    multiCycleAnalysisAction = toolBar->addAction(QIcon(":/images/NewSet/analysis.png"), "Multicycle analysis");
+    multiCycleAnalysisAction->setToolTip("Compare OCV, resistance, capacitance and capacity across the selected cycles");
+    multiCycleAnalysisAction->setVisible(false);
+    connect(multiCycleAnalysisAction, &QAction::triggered, this, &BatteryParamsWnd::sigMultiCycleAnalysisRequested);
 
     toolBar->addSeparator();
 
@@ -203,9 +220,13 @@ BatteryParamsWnd::BatteryParamsWnd(QWidget *parent) :
     chargeCyclesTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     chargeCyclesTable->setMinimumHeight(200);
 
+    fullCycleWnd = new BatteryFullCycleWnd(this);
+    connect(fullCycleWnd, &BatteryFullCycleWnd::sigMarkersSaved, this, &BatteryParamsWnd::sigFullMarkersSaved);
+
     cycleTabs = new QTabWidget(this);
     cycleTabs->addTab(cyclesTable, "Discharge");
     cycleTabs->addTab(chargeCyclesTable, "Charge");
+    cycleTabs->addTab(fullCycleWnd, "Full");
     mainLayout->addWidget(cycleTabs, 1);
 
     summaryLabel = new QLabel(this);
@@ -468,6 +489,42 @@ void BatteryParamsWnd::onCycleSelected(int row, int column)
 {
     Q_UNUSED(column);
     openCycleData(row);
+}
+
+void BatteryParamsWnd::setMultiCycleMode(bool enabled)
+{
+    multiCycleMode = enabled;
+    cycleSelectorLabel->setVisible(enabled);
+    cycleSelectorCombo->setVisible(enabled);
+    multiCycleAnalysisAction->setVisible(enabled);
+}
+
+void BatteryParamsWnd::setCycleList(const QStringList &labels, int current)
+{
+    bool prev = cycleSelectorCombo->blockSignals(true);
+    cycleSelectorCombo->clear();
+    cycleSelectorCombo->addItems(labels);
+    if(current >= 0 && current < labels.size()) cycleSelectorCombo->setCurrentIndex(current);
+    cycleSelectorCombo->blockSignals(prev);
+}
+
+int BatteryParamsWnd::selectedCycleListIndex() const
+{
+    return cycleSelectorCombo->currentIndex();
+}
+
+void BatteryParamsWnd::setFullCycleData(const QVector<double> &voltage, const QVector<double> &voltageKeys,
+                                        const QVector<double> &current, const QVector<double> &currentKeys,
+                                        const QVector<QPair<QString, int>> &markers)
+{
+    fullCycleWnd->setData(voltage, voltageKeys, current, currentKeys, markers);
+}
+
+void BatteryParamsWnd::onCycleSelectorChanged(int index)
+{
+    if(!multiCycleMode) return;
+    if(index < 0) return;
+    emit sigCycleSelectionChanged(index);
 }
 
 void BatteryParamsWnd::openCycleData(int row)
@@ -1252,6 +1309,8 @@ void BatteryParamsWnd::onClear()
     updateFitPointsButtons();
 
     cycles.clear();
+    chargeOcvSoc.clear();
+    chargeOcvVal.clear();
     cyclesTable->setRowCount(0);
     chargeCycles.clear();
     chargeCyclesTable->setRowCount(0);
@@ -1603,13 +1662,11 @@ void BatteryParamsWnd::onCapacitanceTrend()
 QVector<batteryparams_trend_t> BatteryParamsWnd::buildOcvTrends()
 {
     QVector<batteryparams_trend_t> trends;
-    batteryparams_trend_t ocv = trendCreate("OCV", QColor(120, 60, 180));
+    batteryparams_trend_t ocv = trendCreate("OCV (pulse)", QColor(120, 60, 180));
 
     for(int i = 0; i < cycles.size(); i++)
     {
         if(!cycles[i].socValid) continue;
-        /*OCV is available whenever the model was fitted, also when the fit stops at the
-          pause end without the relaxation being reached (the late, low SoC cycles)*/
         if(!cycles[i].relaxationReached && !cycles[i].modelValid) continue;
 
         ocv.soc.append(cycles[i].soc);
@@ -1617,7 +1674,92 @@ QVector<batteryparams_trend_t> BatteryParamsWnd::buildOcvTrends()
     }
 
     trends << ocv;
+
+    if(!chargeOcvSoc.isEmpty())
+    {
+        batteryparams_trend_t ocvCharge = trendCreate("OCV (charge)", QColor(30, 150, 60));
+        ocvCharge.soc = chargeOcvSoc;
+        ocvCharge.value = chargeOcvVal;
+        trends << ocvCharge;
+    }
+
     return trends;
+}
+
+static void prvBuildDqDv(const QVector<double> &soc, const QVector<double> &v, double capacity, double dVmin,
+                         QVector<double> *outV, QVector<double> *outDqdv)
+{
+    outV->clear();
+    outDqdv->clear();
+
+    QVector<QPair<double, double>> pts;
+    for(int i = 0; i < soc.size() && i < v.size(); i++)
+        pts.append(qMakePair(v[i], soc[i]));
+    if(pts.size() < 2) return;
+
+    std::sort(pts.begin(), pts.end(), [](const QPair<double, double> &a, const QPair<double, double> &b){ return a.first < b.first; });
+
+    if(dVmin < 1e-6) dVmin = 1e-6;
+    double qScale = (capacity > 0) ? (capacity / 100.0) : 1.0;
+
+    int n = pts.size();
+    int i = 0;
+    while(i < n - 1)
+    {
+        int j = i + 1;
+        while(j < n && (pts[j].first - pts[i].first) < dVmin) j++;
+        if(j >= n) break;
+        double dV = pts[j].first - pts[i].first;
+        double dQ = (pts[j].second - pts[i].second) * qScale;
+        outV->append((pts[i].first + pts[j].first) / 2.0);
+        outDqdv->append(dQ / dV);
+        i = j;
+    }
+}
+
+QVector<batteryparams_trend_t> BatteryParamsWnd::buildIncCapacityTrends()
+{
+    QVector<batteryparams_trend_t> trends;
+    double capacity = settings.capacity;
+
+    QVector<double> pulseSoc, pulseV;
+    for(int i = 0; i < cycles.size(); i++)
+    {
+        if(!cycles[i].socValid) continue;
+        if(!cycles[i].relaxationReached && !cycles[i].modelValid) continue;
+        pulseSoc.append(cycles[i].soc);
+        pulseV.append(cycles[i].ocv);
+    }
+
+    double dVmin = incCapacityDvMv / 1000.0;
+
+    batteryparams_trend_t pulse = trendCreate("dQ/dV (pulse OCV)", QColor(120, 60, 180));
+    prvBuildDqDv(pulseSoc, pulseV, capacity, dVmin, &pulse.soc, &pulse.value);
+    if(!pulse.soc.isEmpty()) trends << pulse;
+
+    if(!chargeOcvSoc.isEmpty())
+    {
+        batteryparams_trend_t charge = trendCreate("dQ/dV (charge OCV)", QColor(30, 150, 60));
+        prvBuildDqDv(chargeOcvSoc, chargeOcvVal, capacity, dVmin, &charge.soc, &charge.value);
+        if(!charge.soc.isEmpty()) trends << charge;
+    }
+
+    return trends;
+}
+
+void BatteryParamsWnd::setChargeOcvCurve(const QVector<double> &soc, const QVector<double> &ocv)
+{
+    chargeOcvSoc = soc;
+    chargeOcvVal = ocv;
+
+    if(graphWnd != NULL && graphWnd->isVisible())
+        refreshGraphs();
+
+    if(ocvTrendWnd != NULL && ocvTrendWnd->isVisible())
+    {
+        ocvTrendWnd->setPlotSettings(plotSettings);
+        ocvTrendWnd->setTrends("OCV vs SoC", "OCV [V]", buildOcvTrends());
+    }
 }
 
 void BatteryParamsWnd::onOcvTrend()
@@ -1639,13 +1781,14 @@ void BatteryParamsWnd::onGraph()
         graphResistance = new BatteryParamsTrendWnd();
         graphCapacitance = new BatteryParamsTrendWnd();
         graphOcv = new BatteryParamsTrendWnd();
+        graphIncCapacity = new BatteryParamsTrendWnd();
         graphRelaxation = new BatteryParamsTrendWnd();
 
-        BatteryParamsTrendWnd *widgets[4] = {graphResistance, graphCapacitance, graphOcv, graphRelaxation};
-        QString titles[4] = {"Resistance", "Capacitance", "OCV", "Relaxation time"};
-        QDockWidget *docks[4];
+        BatteryParamsTrendWnd *widgets[5] = {graphResistance, graphCapacitance, graphOcv, graphIncCapacity, graphRelaxation};
+        QString titles[5] = {"Resistance", "Capacitance", "OCV", "Incremental capacity", "Relaxation time"};
+        QDockWidget *docks[5];
 
-        for(int i = 0; i < 4; i++)
+        for(int i = 0; i < 5; i++)
         {
             docks[i] = new QDockWidget(titles[i], graphMain);
             docks[i]->setWidget(widgets[i]);
@@ -1654,6 +1797,19 @@ void BatteryParamsWnd::onGraph()
             graphMain->addDockWidget(Qt::LeftDockWidgetArea, docks[i]);
             if(i > 0) graphMain->tabifyDockWidget(docks[0], docks[i]);
         }
+
+        QToolBar *dqdvBar = graphMain->addToolBar("Incremental capacity");
+        dqdvBar->addWidget(new QLabel(" dQ/dV window ΔV [mV]: "));
+        QSpinBox *dvSpin = new QSpinBox();
+        dvSpin->setRange(1, 300);
+        dvSpin->setSingleStep(5);
+        dvSpin->setValue((int)incCapacityDvMv);
+        dqdvBar->addWidget(dvSpin);
+        connect(dvSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value){
+            incCapacityDvMv = value;
+            if(graphIncCapacity != NULL)
+                graphIncCapacity->setTrends("Incremental capacity dQ/dV", "dQ/dV [mAh/V]", buildIncCapacityTrends(), "Voltage [V]", false);
+        });
 
         docks[0]->raise();
         graphMain->resize(900, 620);
@@ -1674,11 +1830,13 @@ void BatteryParamsWnd::refreshGraphs()
     graphResistance->setPlotSettings(plotSettings);
     graphCapacitance->setPlotSettings(plotSettings);
     graphOcv->setPlotSettings(plotSettings);
+    graphIncCapacity->setPlotSettings(plotSettings);
     graphRelaxation->setPlotSettings(plotSettings);
 
     graphResistance->setTrends("Resistance vs SoC", "R [mOhm]", buildResistanceTrends());
     graphCapacitance->setTrends("Capacitance vs SoC", "C [F]", buildCapacitanceTrends());
     graphOcv->setTrends("OCV vs SoC", "OCV [V]", buildOcvTrends());
+    graphIncCapacity->setTrends("Incremental capacity dQ/dV", "dQ/dV [mAh/V]", buildIncCapacityTrends(), "Voltage [V]", false);
     graphRelaxation->setTrends("Relaxation time vs SoC", "t [s]", buildRelaxationTrends());
 }
 

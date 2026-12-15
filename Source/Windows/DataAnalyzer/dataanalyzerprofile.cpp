@@ -2,7 +2,13 @@
 #include "Windows/Device/profiletypedialog.h"
 
 #include <QVBoxLayout>
+#include <QHBoxLayout>
 #include <QDockWidget>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QLabel>
+#include <QPushButton>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QDateTime>
@@ -13,7 +19,76 @@
 #include <QProgressDialog>
 #include <QJsonObject>
 #include <QJsonDocument>
+#include <QtConcurrent>
+#include <QFuture>
+#include <QFutureWatcher>
 #include <algorithm>
+
+#define DATAANALYZER_CHARGE_OCV_POINTS 500
+
+static bool prvBuildChargeOcvCurve(const QVector<double> &V, const QVector<double> &C, const QVector<double> &Ck,
+                                   const QVector<QPair<QString, int>> &markers, double capacity,
+                                   QVector<double> *soc, QVector<double> *val, double *mean)
+{
+    soc->clear();
+    val->clear();
+
+    double chStart = -1, chEnd = -1;
+    for(int i = 0; i < markers.size(); i++)
+    {
+        QString n = markers[i].first.trimmed();
+        if(n == "Charge Start")
+        {
+            if(chStart < 0 || markers[i].second < chStart) chStart = markers[i].second;
+        }
+    }
+    if(chStart < 0) return false;
+    for(int i = 0; i < markers.size(); i++)
+    {
+        QString n = markers[i].first.trimmed();
+        if(n == "Charge End" && markers[i].second > chStart)
+        {
+            if(chEnd < 0 || markers[i].second < chEnd) chEnd = markers[i].second;
+        }
+    }
+    if(chEnd <= chStart) return false;
+
+    double total = 0;
+    int first = -1, last = -1;
+    for(int ss = 1; ss < Ck.size() && ss < C.size(); ss++)
+    {
+        if(Ck[ss] < chStart) continue;
+        if(Ck[ss] > chEnd) break;
+        if(first < 0) first = ss;
+        last = ss;
+        total += qAbs(C[ss]) * (Ck[ss] - Ck[ss - 1]) / 3600000.0;
+    }
+    if(first < 0 || last <= first || total <= 0) return false;
+
+    double cap = (capacity > 0) ? capacity : total;
+    int step = (last - first + 1) / DATAANALYZER_CHARGE_OCV_POINTS;
+    if(step < 1) step = 1;
+
+    double q = 0, vSum = 0;
+    int vCount = 0;
+    for(int ss = first; ss <= last && ss < V.size(); ss++)
+    {
+        q += qAbs(C[ss]) * (Ck[ss] - Ck[ss - 1]) / 3600000.0;
+        vSum += V[ss];
+        vCount++;
+        if(((ss - first) % step) == 0 || ss == last)
+        {
+            double socValue = 100.0 * (1.0 - (total - q) / cap);
+            if(socValue < 0) socValue = 0;
+            if(socValue > 100) socValue = 100;
+            soc->append(socValue);
+            val->append(V[ss]);
+        }
+    }
+    if(vCount == 0) return false;
+    if(mean) *mean = vSum / vCount;
+    return true;
+}
 
 #define PLOT_MINIMUM_SIZE_HEIGHT 100
 #define PLOT_MINIMUM_SIZE_WIDTH 500
@@ -430,7 +505,11 @@ void DataAnalyzerProfile::onBatteryPointsStored(QVector<QPair<QString, double>> 
 
     loadedMarkers = rebuilt;
 
-    QString epPath = wsDirPath + "/" + profileName + "/ep.csv";
+    QString epPath;
+    if(prvCurrentMcIndex >= 0 && prvCurrentMcIndex < prvMcCycles.size())
+        epPath = prvMultiCycle.cycleDirPath(prvMcCycles[prvCurrentMcIndex].index) + "/ep.csv";
+    else
+        epPath = wsDirPath + "/" + profileName + "/ep.csv";
     QStringList headerLines;
     QFile in(epPath);
 
@@ -527,9 +606,11 @@ void DataAnalyzerProfile::onGenerateStatistics()
 
 void DataAnalyzerProfile::onBatteryAnalyzer()
 {
-    BatteryParamsExtraction extraction;
-    QStringList requiredMarkers;
-    int cycleNo = 0;
+    if(MultiCycleProfile::isMultiCycle(wsDirPath + "/" + profileName))
+    {
+        prvStartMultiCycleBattery();
+        return;
+    }
 
     if(!graphLoad)
     {
@@ -537,6 +618,7 @@ void DataAnalyzerProfile::onBatteryAnalyzer()
         return;
     }
 
+    QStringList requiredMarkers;
     requiredMarkers << BATTERYPARAMS_DEFAULT_PULSE_START_MARKER
                     << BATTERYPARAMS_DEFAULT_PULSE_END_MARKER
                     << BATTERYPARAMS_DEFAULT_PAUSE_START_MARKER
@@ -562,10 +644,388 @@ void DataAnalyzerProfile::onBatteryAnalyzer()
         return;
     }
 
-    /*Capacity is stored with the profile, so the offline analysis can show the
-      used state of charge the same way the live one does. If a saved battery
-      parameters configuration exists for this profile, it is used as is so the
-      capacity, relaxation and extraction settings do not have to be set again*/
+    prvEnsureBatteryWindow();
+    batteryParamsWnd->setMultiCycleMode(false);
+    prvRunBatteryExtractionOnLoaded(false);
+}
+
+void DataAnalyzerProfile::prvEnsureBatteryWindow()
+{
+    if(batteryParamsWnd != NULL) return;
+
+    batteryParamsWnd = new BatteryParamsWnd();
+    batteryParamsWnd->setAttribute(Qt::WA_QuitOnClose, false);
+    connect(batteryParamsWnd, &BatteryParamsWnd::sigPointsStored, this, &DataAnalyzerProfile::onBatteryPointsStored);
+    connect(batteryParamsWnd, &BatteryParamsWnd::sigSettingsChanged, this, &DataAnalyzerProfile::onBatterySettingsChanged);
+    connect(batteryParamsWnd, &BatteryParamsWnd::sigCycleSelectionChanged, this, &DataAnalyzerProfile::onBatteryCycleSelected);
+    connect(batteryParamsWnd, &BatteryParamsWnd::sigFullMarkersSaved, this, &DataAnalyzerProfile::onBatteryFullMarkersSaved);
+    connect(batteryParamsWnd, &BatteryParamsWnd::sigMultiCycleAnalysisRequested, this, &DataAnalyzerProfile::onMultiCycleAnalysis);
+}
+
+multicycle_summary_t DataAnalyzerProfile::prvAnalyzeCycleSummary(int listIndex)
+{
+    multicycle_summary_t s;
+    s.index = prvMcCycles[listIndex].index;
+    s.hasParams = false;
+    s.capacity = 0;
+    s.hasOcv = false; s.meanOcv = 0;
+    s.hasChargeOcv = false; s.meanChargeOcv = 0;
+    s.hasR0 = false; s.meanR0 = 0;
+    s.hasR1 = false; s.meanR1 = 0;
+    s.hasR2 = false; s.meanR2 = 0;
+    s.hasRtotal = false; s.meanRtotal = 0;
+    s.hasC1 = false; s.meanC1 = 0;
+    s.hasC2 = false; s.meanC2 = 0;
+    s.hasCharge = false; s.chargeCapacity = 0;
+    s.hasDischarge = false; s.dischargeCapacity = 0;
+
+    if(dataProcesingClass == NULL) return s;
+
+    QString dir = prvMultiCycle.cycleDirPath(s.index);
+    QVector<QVector<double>> vc = dataProcesingClass->parseVCData(dir + "/vc.csv");
+    if(vc.size() < 4) return s;
+
+    QVector<double> &V = vc[0];
+    QVector<double> &Vk = vc[1];
+    QVector<double> &C = vc[2];
+    QVector<double> &Ck = vc[3];
+
+    long maxKey = MultiCycleProfile::cycleMaxKey(dir);
+    QStringList warn;
+    QVector<QPair<QString, int>> markers = MultiCycleProfile::loadCycleMarkers(dir, maxKey, &warn);
+
+    batteryparams_settings_t settings = BatteryParamsExtraction::settingsDefault();
+    {
+        QVector<QPair<QString, QString>> summaryInfo = parseSummaryFile(wsDirPath + "/" + profileName + "/OpenEPT.txt");
+        double capacity = getValueForKey(summaryInfo, "Battery capacity [mAh]").toDouble();
+        batteryparams_settings_t saved;
+        if(loadBatterySettings(&saved)) settings = saved;
+        if(capacity > 0) settings.capacity = capacity;
+    }
+    s.capacity = settings.capacity;
+
+    BatteryParamsExtraction ex;
+    ex.setSettings(settings);
+    ex.setAnalysisDeferred(true);
+    ex.onReset();
+    ex.setCaptureIncomplete(true);
+    ex.onNewSamplesReceived(V, C, Vk, Ck);
+    for(int i = 0; i < markers.size(); i++)
+        ex.onNewMarkerReceived(0, markers[i].second, markers[i].first.trimmed());
+    ex.flushIncompleteCycle();
+
+    QVector<batteryparams_cycle_t> cyc = ex.getCycles();
+
+    double r0Sum = 0, ocvSum = 0, r1Sum = 0, c1Sum = 0, r2Sum = 0, c2Sum = 0, rtotSum = 0;
+    int r0Count = 0, ocvCount = 0, r1Count = 0, r2Count = 0, rtotCount = 0;
+    for(int i = 0; i < cyc.size(); i++)
+    {
+        batteryparams_cycle_t c = cyc[i];
+        BatteryParamsExtraction::analyzeCycle(&c, settings);
+
+        multicycle_point_t p;
+        p.soc = c.soc;
+        p.ocvValid = c.relaxationReached; p.ocv = c.ocv;
+        p.r0Valid = c.resistanceValid; p.r0 = c.resistance;
+        p.r1Valid = c.r1Valid; p.r1 = c.r1; p.c1 = c.c1;
+        p.r2Valid = c.r2Valid; p.r2 = c.r2; p.c2 = c.c2;
+        s.points.append(p);
+
+        if(p.r0Valid)  { r0Sum += p.r0; r0Count++; }
+        if(p.ocvValid) { ocvSum += p.ocv; ocvCount++; }
+        if(p.r1Valid)  { r1Sum += p.r1; c1Sum += p.c1; r1Count++; }
+        if(p.r2Valid)  { r2Sum += p.r2; c2Sum += p.c2; r2Count++; }
+        if(p.r0Valid && p.r1Valid && p.r2Valid) { rtotSum += p.r0 + p.r1 + p.r2; rtotCount++; }
+    }
+    if(r0Count > 0)   { s.meanR0 = r0Sum / r0Count; s.hasR0 = true; s.hasParams = true; }
+    if(ocvCount > 0)  { s.meanOcv = ocvSum / ocvCount; s.hasOcv = true; s.hasParams = true; }
+    if(r1Count > 0)   { s.meanR1 = r1Sum / r1Count; s.meanC1 = c1Sum / r1Count; s.hasR1 = true; s.hasC1 = true; s.hasParams = true; }
+    if(r2Count > 0)   { s.meanR2 = r2Sum / r2Count; s.meanC2 = c2Sum / r2Count; s.hasR2 = true; s.hasC2 = true; s.hasParams = true; }
+    if(rtotCount > 0) { s.meanRtotal = rtotSum / rtotCount; s.hasRtotal = true; }
+
+    {
+        double chargeStartKey = -1;
+        double cap = 0;
+        bool found = false;
+        for(int i = 0; i < markers.size(); i++)
+        {
+            QString n = markers[i].first.trimmed();
+            if(n == "Charge Start") chargeStartKey = markers[i].second;
+            else if(n == "Charge End" && chargeStartKey >= 0)
+            {
+                double chargeEndKey = markers[i].second;
+                double c0 = 0;
+                for(int ss = 1; ss < Ck.size() && ss < C.size(); ss++)
+                {
+                    if(Ck[ss] < chargeStartKey) continue;
+                    if(Ck[ss] > chargeEndKey) break;
+                    c0 += C[ss] * (Ck[ss] - Ck[ss - 1]) / 3600000.0;
+                }
+                cap += qAbs(c0);
+                found = true;
+                chargeStartKey = -1;
+            }
+        }
+        if(found) { s.hasCharge = true; s.chargeCapacity = cap; }
+    }
+
+    {
+        double meanCharge = 0;
+        if(prvBuildChargeOcvCurve(V, C, Ck, markers, settings.capacity, &s.chargeOcvSoc, &s.chargeOcvVal, &meanCharge))
+        {
+            s.meanChargeOcv = meanCharge;
+            s.hasChargeOcv = true;
+            s.hasParams = true;
+        }
+    }
+
+    {
+        double dStart = -1, dEnd = -1;
+        for(int i = 0; i < markers.size(); i++)
+        {
+            QString n = markers[i].first.trimmed();
+            if(n == "Discharge Start")
+            {
+                if(dStart < 0) dStart = markers[i].second;
+            }
+            else if((n == "Discharge Stop" || n == "Discharge End") && dStart >= 0 && markers[i].second > dStart)
+            {
+                dEnd = markers[i].second;
+                break;
+            }
+        }
+        if(dStart >= 0 && dEnd > dStart)
+        {
+            double cap = 0;
+            for(int ss = 1; ss < Ck.size() && ss < C.size(); ss++)
+            {
+                if(Ck[ss] < dStart) continue;
+                if(Ck[ss] > dEnd) break;
+                cap += qAbs(C[ss]) * (Ck[ss] - Ck[ss - 1]) / 3600000.0;
+            }
+            s.hasDischarge = true;
+            s.dischargeCapacity = cap;
+        }
+    }
+
+    return s;
+}
+
+void DataAnalyzerProfile::onMultiCycleAnalysis()
+{
+    if(prvMcCycles.isEmpty()) return;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle("Multicycle analysis - select cycles");
+    QVBoxLayout *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel("Select the cycles to include:", &dialog));
+
+    QListWidget *list = new QListWidget(&dialog);
+    for(int i = 0; i < prvMcCycles.size(); i++)
+    {
+        QListWidgetItem *item = new QListWidgetItem(QString("Cycle %1").arg(prvMcCycles[i].index), list);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(Qt::Checked);
+    }
+    layout->addWidget(list);
+
+    QHBoxLayout *selLayout = new QHBoxLayout();
+    QPushButton *selAll = new QPushButton("Select all", &dialog);
+    QPushButton *selNone = new QPushButton("Clear", &dialog);
+    selLayout->addWidget(selAll);
+    selLayout->addWidget(selNone);
+    selLayout->addStretch();
+    layout->addLayout(selLayout);
+
+    QDialogButtonBox *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(box);
+
+    connect(box, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(selAll, &QPushButton::clicked, [list](){ for(int i = 0; i < list->count(); i++) list->item(i)->setCheckState(Qt::Checked); });
+    connect(selNone, &QPushButton::clicked, [list](){ for(int i = 0; i < list->count(); i++) list->item(i)->setCheckState(Qt::Unchecked); });
+
+    if(dialog.exec() != QDialog::Accepted) return;
+
+    QVector<int> selected;
+    for(int i = 0; i < list->count(); i++)
+        if(list->item(i)->checkState() == Qt::Checked) selected.append(i);
+
+    if(selected.isEmpty())
+    {
+        QMessageBox::warning(this, "Multicycle analysis", "No cycles selected.");
+        return;
+    }
+
+    QProgressDialog progress(QString("Analyzing %1 cycles in parallel...").arg(selected.size()), QString(), 0, selected.size(), this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    progress.setValue(0);
+
+    disconnect(dataProcesingClass, SIGNAL(progressUpdated(int)), this, SLOT(updateProgress(int)));
+
+    QFutureWatcher<multicycle_summary_t> watcher;
+    connect(&watcher, &QFutureWatcher<multicycle_summary_t>::progressValueChanged,
+            &progress, &QProgressDialog::setValue);
+
+    std::function<multicycle_summary_t(int)> worker =
+        [this](int listIndex){ return prvAnalyzeCycleSummary(listIndex); };
+    watcher.setFuture(QtConcurrent::mapped(selected, worker));
+
+    while(watcher.isRunning())
+    {
+        QApplication::processEvents(QEventLoop::WaitForMoreEvents);
+    }
+
+    QVector<multicycle_summary_t> summaries = watcher.future().results().toVector();
+    progress.close();
+
+    connect(dataProcesingClass, SIGNAL(progressUpdated(int)), this, SLOT(updateProgress(int)), Qt::QueuedConnection);
+
+    if(multiCycleAnalysisWnd == NULL)
+    {
+        multiCycleAnalysisWnd = new MultiCycleAnalysisWnd();
+        multiCycleAnalysisWnd->setAttribute(Qt::WA_QuitOnClose, false);
+    }
+    multiCycleAnalysisWnd->setSummaries(summaries);
+    multiCycleAnalysisWnd->show();
+    multiCycleAnalysisWnd->raise();
+    multiCycleAnalysisWnd->activateWindow();
+}
+
+void DataAnalyzerProfile::prvStartMultiCycleBattery()
+{
+    QString profileDir = wsDirPath + "/" + profileName;
+    prvMultiCycle.load(profileDir);
+    prvMcCycles = prvMultiCycle.cycles();
+
+    if(prvMcCycles.isEmpty())
+    {
+        QMessageBox::warning(this, "Battery analyzer", "No cycles were found under this profile's \"Cycles\" directory.");
+        return;
+    }
+
+    prvEnsureBatteryWindow();
+
+    QStringList labels;
+    int firstExtraction = -1;
+
+    for(int i = 0; i < prvMcCycles.size(); i++)
+    {
+        QString dir = prvMultiCycle.cycleDirPath(prvMcCycles[i].index);
+        long maxKey = MultiCycleProfile::cycleMaxKey(dir);
+        QVector<QPair<QString, int>> markers = MultiCycleProfile::loadCycleMarkers(dir, maxKey, NULL);
+        multicycle_marker_summary_t summary = MultiCycleProfile::markerSummary(markers);
+
+        QString type = summary.hasPulsePause ? "extraction" : (summary.hasCharge ? "charge-only" : "other");
+        if(summary.hasPulsePause && firstExtraction < 0) firstExtraction = i;
+
+        QString profile = prvMcCycles[i].dischargeProfile;
+        labels << QString("Cycle %1 - %2%3")
+                   .arg(prvMcCycles[i].index)
+                   .arg(type)
+                   .arg(profile.isEmpty() ? QString() : QString(" (%1)").arg(profile));
+    }
+
+    int initial = firstExtraction >= 0 ? firstExtraction : 0;
+
+    batteryParamsWnd->setMultiCycleMode(true);
+    batteryParamsWnd->setCycleList(labels, initial);
+
+    onBatteryCycleSelected(initial);
+}
+
+bool DataAnalyzerProfile::prvLoadCycleSamplesAndMarkers(int listIndex, QStringList *warnings)
+{
+    if(listIndex < 0 || listIndex >= prvMcCycles.size()) return false;
+    if(dataProcesingClass == NULL) return false;
+
+    QString dir = prvMultiCycle.cycleDirPath(prvMcCycles[listIndex].index);
+
+    QProgressDialog loadDlg(QString("Loading cycle %1 samples...").arg(prvMcCycles[listIndex].index),
+                            QString(), 0, 0, this);
+    loadDlg.setWindowModality(Qt::WindowModal);
+    loadDlg.setMinimumDuration(0);
+    loadDlg.setWindowTitle("Battery analyzer");
+    loadDlg.setValue(0);
+    QApplication::processEvents();
+
+    QVector<QVector<double>> vc = dataProcesingClass->parseVCData(dir + "/vc.csv");
+    if(vc.size() < 4)
+    {
+        loadDlg.close();
+        return false;
+    }
+
+    loadedVoltage = vc[0];
+    loadedVoltageKeys = vc[1];
+    loadedCurrent = vc[2];
+    loadedCurrentKeys = vc[3];
+    graphLoad = true;
+
+    long maxKey = MultiCycleProfile::cycleMaxKey(dir);
+    loadedMarkers = MultiCycleProfile::loadCycleMarkers(dir, maxKey, warnings);
+
+    loadDlg.close();
+    return true;
+}
+
+void DataAnalyzerProfile::onBatteryCycleSelected(int listIndex)
+{
+    if(listIndex < 0 || listIndex >= prvMcCycles.size()) return;
+
+    QStringList warnings;
+    if(!prvLoadCycleSamplesAndMarkers(listIndex, &warnings))
+    {
+        QMessageBox::warning(this, "Battery analyzer", "Unable to load data for the selected cycle.");
+        return;
+    }
+
+    prvCurrentMcIndex = listIndex;
+    prvRunBatteryExtractionOnLoaded(true);
+    batteryParamsWnd->setFullCycleData(loadedVoltage, loadedVoltageKeys, loadedCurrent, loadedCurrentKeys, loadedMarkers);
+
+    if(!warnings.isEmpty())
+    {
+        QMessageBox::warning(this, "Battery analyzer",
+                             "Marker anomalies were detected and corrected while loading this cycle:\n\n- "
+                             + warnings.join("\n- "));
+    }
+}
+
+void DataAnalyzerProfile::onBatteryFullMarkersSaved(QVector<QPair<QString, int>> markers)
+{
+    if(prvCurrentMcIndex < 0 || prvCurrentMcIndex >= prvMcCycles.size()) return;
+
+    QString epPath = prvMultiCycle.cycleDirPath(prvMcCycles[prvCurrentMcIndex].index) + "/ep.csv";
+
+    QFile out(epPath);
+    if(out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+    {
+        QTextStream ts(&out);
+        ts << "Energy point info\n";
+        ts << "------------\n";
+        for(int i = 0; i < markers.size(); i++)
+            ts << markers[i].first << "," << markers[i].second << "\n";
+        out.close();
+    }
+    else
+    {
+        QMessageBox::warning(this, "Battery analyzer", "Unable to write markers to " + epPath);
+        return;
+    }
+
+    loadedMarkers = markers;
+    prvRunBatteryExtractionOnLoaded(true);
+    batteryParamsWnd->setFullCycleData(loadedVoltage, loadedVoltageKeys, loadedCurrent, loadedCurrentKeys, loadedMarkers);
+
+    QMessageBox::information(this, "Battery analyzer", "Markers saved to the cycle and parameters re-extracted.");
+}
+
+void DataAnalyzerProfile::prvRunBatteryExtractionOnLoaded(bool allowNoPulse)
+{
+    BatteryParamsExtraction extraction;
+
     {
         QVector<QPair<QString, QString>> summaryInfo = parseSummaryFile(wsDirPath + "/" + profileName + "/OpenEPT.txt");
         double capacity = getValueForKey(summaryInfo, "Battery capacity [mAh]").toDouble();
@@ -574,33 +1034,18 @@ void DataAnalyzerProfile::onBatteryAnalyzer()
         batteryparams_settings_t saved;
         if(loadBatterySettings(&saved)) settings = saved;
 
-        /*The declared capacity from the profile is the single source of truth, so it wins
-          over the saved value. Editing it in the battery params settings writes it back to
-          the profile, so the two stay in sync*/
         if(capacity > 0) settings.capacity = capacity;
 
         extraction.setSettings(settings);
-    }
-
-    if(batteryParamsWnd == NULL)
-    {
-        batteryParamsWnd = new BatteryParamsWnd();
-        batteryParamsWnd->setAttribute(Qt::WA_QuitOnClose, false);
-        connect(batteryParamsWnd, &BatteryParamsWnd::sigPointsStored, this, &DataAnalyzerProfile::onBatteryPointsStored);
-        connect(batteryParamsWnd, &BatteryParamsWnd::sigSettingsChanged, this, &DataAnalyzerProfile::onBatterySettingsChanged);
     }
 
     batteryParamsWnd->setProfileName(profileName);
     batteryParamsWnd->setSettings(extraction.getSettings());
     batteryParamsWnd->onClear();
 
-    /*Cycles are detected first and fitted afterwards, so the fitting can be
-      spread over all cores. The dialog is stepped manually because everything
-      runs from this thread*/
     extraction.setAnalysisDeferred(true);
 
     int detectedCycleNo = 0;
-
     for(int i = 0; i < loadedMarkers.size(); i++)
     {
         if(loadedMarkers[i].first.trimmed() != BATTERYPARAMS_DEFAULT_PULSE_START_MARKER) continue;
@@ -647,16 +1092,16 @@ void DataAnalyzerProfile::onBatteryAnalyzer()
 
     extraction.flushIncompleteCycle();
 
-    cycleNo = extraction.getCycles().size();
+    int cycleNo = extraction.getCycles().size();
 
-    if(cycleNo == 0)
+    if(cycleNo == 0 && !allowNoPulse)
     {
         progressDialog.close();
         QMessageBox::warning(this, "Battery analyzer", "No complete pulse/pause cycle found in the loaded profile");
         return;
     }
 
-    progressDialog.setRange(0, cycleNo);
+    progressDialog.setRange(0, cycleNo > 0 ? cycleNo : 1);
     progressDialog.setValue(0);
 
     batteryParamsWnd->addCycles(extraction.getCycles(), &progressDialog);
@@ -700,6 +1145,16 @@ void DataAnalyzerProfile::onBatteryAnalyzer()
         }
 
         if(!chargeCycles.isEmpty()) batteryParamsWnd->addChargeCycles(chargeCycles);
+    }
+
+    {
+        QVector<double> chargeOcvSoc, chargeOcvVal;
+        double meanCharge = 0;
+        if(prvBuildChargeOcvCurve(loadedVoltage, loadedCurrent, loadedCurrentKeys, loadedMarkers,
+                                  extraction.getSettings().capacity, &chargeOcvSoc, &chargeOcvVal, &meanCharge))
+            batteryParamsWnd->setChargeOcvCurve(chargeOcvSoc, chargeOcvVal);
+        else
+            batteryParamsWnd->setChargeOcvCurve(QVector<double>(), QVector<double>());
     }
 
     batteryParamsWnd->show();

@@ -636,6 +636,7 @@ QVector<QVector<double> > DataAnalyzerWorker::parseVCData(const QString &filePat
     }
     if(skipped > 0) qWarning() << "vc.csv: skipped" << skipped << "malformed lines";
 
+    reportProgress(0, 100);
     file.close();
     return data;
 }
@@ -686,6 +687,7 @@ QVector<QVector<double> > DataAnalyzerWorker::parseVCData(const QString &filePat
     }
     if(skipped > 0) qWarning() << "cons.csv: skipped" << skipped << "malformed lines";
 
+    reportProgress(1, 100);
     file.close();
     return data;
 }
@@ -740,6 +742,7 @@ QVector<QPair<QString, int> > DataAnalyzerWorker::parseEPFile(const QString &fil
     }
     if(skipped > 0) qWarning() << "ep.csv: skipped" << skipped << "malformed lines";
 
+    reportProgress(2, 100);
     file.close();
     return data;
 }

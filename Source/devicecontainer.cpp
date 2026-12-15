@@ -91,6 +91,9 @@ DeviceContainer::DeviceContainer(QObject *parent,
     consumptionProfileName = "";
     consumptionProfileNameSet = false;
     consumptionProfileNameExists = false;
+    prvCycleRollPending = false;
+    prvCycleRollPath = "";
+    prvCycleRollNumber = -1;
     globalSaveToFileEnabled   = false;
     epEnabled           = false;
     m_dock              = dock;
@@ -167,6 +170,7 @@ DeviceContainer::DeviceContainer(QObject *parent,
     connect(device,     SIGNAL(sigSamplingTimeChanged(double)),                     this, SLOT(onDeviceSamplingTimeChanged(double)));
     connect(device,     SIGNAL(sigAcqusitionStarted()),                             this, SLOT(onDeviceAcquisitonStarted()));
     connect(device,     SIGNAL(sigAcqusitionStopped()),                             this, SLOT(onDeviceAcquisitonStopped()));
+    connect(device,     &Device::sigAcquisitionCounterReset,                        this, &DeviceContainer::onAcquisitionCounterReset);
 
     connect(device,     SIGNAL(sigPPathStateObtained(bool)),                        this,  SLOT(onDevicePPathStateObtained(bool)));
     connect(device,     SIGNAL(sigBatStateObtained(bool)),                          this,  SLOT(onDeviceBatStateObtained(bool)));
@@ -1223,9 +1227,12 @@ void DeviceContainer::onDeviceWndChargingCurrentSetStatus(bool status)
     {
         if(status)
         {
-            chargeMarkerActive = true;
-            chargeMarkerStartPlaced = false;
-            chargeMarkerCharge = 0;
+            if(!chargeMarkerActive)
+            {
+                chargeMarkerActive = true;
+                chargeMarkerStartPlaced = false;
+                chargeMarkerCharge = 0;
+            }
         }
         else if(chargeMarkerActive)
         {
@@ -1306,6 +1313,7 @@ void DeviceContainer::onDeviceWndChDschAcqControl(int action, int cycleNumber)
     case 1: /* stop (emulate Stop button: clears charts/markers) + new directory */
     {
         if(deviceWnd) deviceWnd->onStopAcquisiton();
+        if(device) device->drainAcquisitionPipeline();
         log->printLogMessage("Cycle " + QString::number(cycleNumber) + ": acquisition stopped (as Stop button, buffer/markers cleared)", LOG_MESSAGE_TYPE_INFO);
 
         if(!consumptionProfileNameSet)
@@ -1325,14 +1333,11 @@ void DeviceContainer::onDeviceWndChDschAcqControl(int action, int cycleNumber)
         {
             log->printLogMessage("Unable to create directory for cycle " + QString::number(cycleNumber), LOG_MESSAGE_TYPE_WARNING);
         }
-        if(!fileProcessing->open(FILEPROCESSING_TYPE_SAMPLES, fullPath))
-        {
-            log->printLogMessage("Unable to open samples log file for cycle " + QString::number(cycleNumber), LOG_MESSAGE_TYPE_ERROR);
-        }
-        else
-        {
-            log->printLogMessage("Cycle " + QString::number(cycleNumber) + " data directory created: " + subDir, LOG_MESSAGE_TYPE_INFO);
-        }
+        prvCycleRollPending = true;
+        prvCycleRollPath = fullPath;
+        prvCycleRollNumber = cycleNumber;
+        if(device) device->armCounterRoll();
+        log->printLogMessage("Cycle " + QString::number(cycleNumber) + " data directory created: " + subDir + " (file roll pending counter reset)", LOG_MESSAGE_TYPE_INFO);
         /* Fresh directory for this cycle -> the Start below must not prompt an
            overwrite dialog. */
         consumptionProfileNameExists = false;
@@ -1346,6 +1351,21 @@ void DeviceContainer::onDeviceWndChDschAcqControl(int action, int cycleNumber)
 
     default:
         break;
+    }
+}
+
+void DeviceContainer::onAcquisitionCounterReset()
+{
+    if(!prvCycleRollPending) return;
+    prvCycleRollPending = false;
+
+    if(!fileProcessing->open(FILEPROCESSING_TYPE_SAMPLES, prvCycleRollPath))
+    {
+        log->printLogMessage("Unable to open samples log file for cycle " + QString::number(prvCycleRollNumber), LOG_MESSAGE_TYPE_ERROR);
+    }
+    else
+    {
+        log->printLogMessage("Cycle " + QString::number(prvCycleRollNumber) + ": file roll performed on counter reset", LOG_MESSAGE_TYPE_INFO);
     }
 }
 
@@ -1379,9 +1399,12 @@ void DeviceContainer::onDeviceWndChDschDischargeActive(bool active)
        discharge step. */
     if(active)
     {
-        dischargeMarkerActive = true;
-        dischargeMarkerStartPlaced = false;
-        dischargeMarkerLastKey = 0;
+        if(!dischargeMarkerActive)
+        {
+            dischargeMarkerActive = true;
+            dischargeMarkerStartPlaced = false;
+            dischargeMarkerLastKey = 0;
+        }
     }
     else if(dischargeMarkerActive)
     {

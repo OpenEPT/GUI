@@ -4,6 +4,7 @@
 #include <QWidget>
 
 #include "Windows/BatteryParams/batteryparamswnd.h"
+#include "Windows/BatteryParams/multicycleanalysiswnd.h"
 #include <QString>
 #include <QVector>
 #include <QPair>
@@ -15,6 +16,7 @@
 
 #include "dataanalyzerstatistics.h"
 #include "dataanalyzerworker.h"
+#include "multicycleprofile.h"
 #include "Windows/Plot/plot.h"
 
 class DataAnalyzerProfile : public QWidget
@@ -52,6 +54,9 @@ public slots:
     void                                processingEPDone(QVector<QPair<QString, int>> epData);
     void                                onBatteryPointsStored(QVector<QPair<QString, double>> cycleMarkers);
     void                                onBatterySettingsChanged(batteryparams_settings_t settings);
+    void                                onBatteryCycleSelected(int listIndex);
+    void                                onBatteryFullMarkersSaved(QVector<QPair<QString, int>> markers);
+    void                                onMultiCycleAnalysis();
     void                                updateProgress(int percentage);
     void                                updateProgressText(QString text);
 
@@ -62,6 +67,11 @@ private:
     void                                applyMarkersToPlots(QVector<QPair<QString, int>> markers);
     void                                saveBatterySettings(const batteryparams_settings_t &settings);
     bool                                loadBatterySettings(batteryparams_settings_t *settings);
+    void                                prvEnsureBatteryWindow();
+    void                                prvStartMultiCycleBattery();
+    bool                                prvLoadCycleSamplesAndMarkers(int listIndex, QStringList *warnings);
+    void                                prvRunBatteryExtractionOnLoaded(bool allowNoPulse);
+    multicycle_summary_t                prvAnalyzeCycleSummary(int listIndex);
     QVector<QPair<QString, QString>>    parseSummaryFile(const QString &filePath);
     QString                             getValueForKey(const QVector<QPair<QString, QString> > &parsedData, const QString &key);
     void                                setDeclaredCapacity(double capacity);
@@ -90,6 +100,11 @@ private:
 
     QString                             wsDirPath;
     QString                             profileName;
+
+    MultiCycleProfile                   prvMultiCycle;
+    QVector<multicycle_cycle_t>         prvMcCycles;
+    int                                 prvCurrentMcIndex = -1;
+    MultiCycleAnalysisWnd              *multiCycleAnalysisWnd = nullptr;
 
     bool                                epEnabledFlag;
     bool                                graphLoad;

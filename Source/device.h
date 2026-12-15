@@ -92,6 +92,8 @@ public:
     DeviceParameters *parameters() const;
     bool        acquisitionStart();
     bool        acquisitionStop();
+    void        drainAcquisitionPipeline();
+    void        armCounterRoll();
     bool        acquisitionPause();
     bool        setName(QString aNewDeviceName);
     bool        getName(QString* aDeviceName);
@@ -291,6 +293,7 @@ signals:
     void        sigNewEBPFull(double value, double key, QString name);
     void        sigAcqusitionStarted();
     void        sigAcqusitionStopped();
+    void        sigAcquisitionCounterReset();
     void        sigChargingStatusChanged(charginganalysis_status_t status);
 public slots:
     void        onControlLinkConnected();

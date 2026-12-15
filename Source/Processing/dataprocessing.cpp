@@ -5,9 +5,13 @@
 #include "qmath.h"
 #include "dataprocessing.h"
 
+#define DATAPROCESSING_ROLL_RESET_MAX_START    4
+
 DataProcessing::DataProcessing(QObject *parent)
     : QObject{parent}
 {
+    prvRollArmed                    = false;
+    prvRollPrevId                   = -1;
     dataProcessingThread = new QThread(this);
     this->moveToThread(dataProcessingThread);
     dataProcessingThread->setObjectName("OpenEPT - Data processing thread");
@@ -268,6 +272,11 @@ bool DataProcessing::setGain(float gain)
 
 
 
+void DataProcessing::armCounterRoll()
+{
+    prvRollArmed = true;
+}
+
 void DataProcessing::calibrationDataUpdated()
 {
     voltageInc = (double)calData->adcVoltageRef/qPow(2,adcResolution)*calData->voltageCorr;
@@ -283,6 +292,13 @@ void DataProcessing::onNewSampleBufferReceived(QVector<double> rawData, int pack
     unsigned short  ebp = (unsigned short)(magic >> 16);
     unsigned int size = rawData.size();
     unsigned int halfSize = rawData.size()/2;
+
+    if(prvRollArmed && packetID <= DATAPROCESSING_ROLL_RESET_MAX_START && prvRollPrevId > DATAPROCESSING_ROLL_RESET_MAX_START)
+    {
+        prvRollArmed = false;
+        emit sigAcquisitionCounterReset();
+    }
+    prvRollPrevId = packetID;
 
     if(ebp != 0)
     {

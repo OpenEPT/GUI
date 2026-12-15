@@ -89,9 +89,11 @@ signals:
     void                                sigAverageValues(double current, double voltage);
     void                                sigEBP(QVector<double> ebpValues, QVector<double> ebpKeys);
     void                                sigEBPValue(unsigned int ebpID, double ebpValues, double ebpKeys);
+    void                                sigAcquisitionCounterReset();
 
 public slots:
     void                                onNewSampleBufferReceived(QVector<double> rawData, int packetID,int magic);
+    void                                armCounterRoll();
 
 private:
     void                                initBuffers();
@@ -116,6 +118,8 @@ private:
     unsigned int                        dropPacketsNo;          //Number of dropped packets
     unsigned int                        ebpNo;                  //Number of energy breakPoint
     bool                                firstPacketReceived;    //
+    bool                                prvRollArmed;
+    int                                 prvRollPrevId;
 
     /* */
     double                              samplingPeriod;         //ms
