@@ -12,6 +12,26 @@
 #include <QFile>
 #include <QTextStream>
 #include <QDebug>
+#include <QApplication>
+#include <QDialog>
+#include <QVBoxLayout>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QLabel>
+#include <QDialogButtonBox>
+#include <QProcess>
+#include <QProgressDialog>
+#include <QSettings>
+#include <QEventLoop>
+#include <QDirIterator>
+#include <QElapsedTimer>
+#include <QNetworkAccessManager>
+#include <QNetworkRequest>
+#include <QNetworkReply>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QUrl>
 #include <QtConcurrent/QtConcurrent>
 #include <QFuture>
 #include <QIcon>
@@ -161,31 +181,39 @@ void DataAnalyzer::listConsumptionProfilesInDir(QDir dir, QString relativePath, 
     }
 }
 
+int DataAnalyzer::appendLocalProfiles()
+{
+    consumptionProfilesName = listConsumptionProfiles();
+
+    /*Each profile is tagged by its analysis type: a battery icon for a battery
+      profile, the OpenEPT logo for a consumption profile, and no icon for other*/
+    for(int i = 0; i < consumptionProfilesName.size(); i++)
+    {
+        QString type = profileAnalysisType(consumptionProfilesName[i]);
+
+        if(type == "Battery")
+            consumptionProfilesCB->addItem(QIcon(":/images/NewSet/battery.png"), consumptionProfilesName[i]);
+        else if(type == "Consumption")
+            consumptionProfilesCB->addItem(QIcon(":/images/main.png"), consumptionProfilesName[i]);
+        else
+            consumptionProfilesCB->addItem(consumptionProfilesName[i]);
+    }
+    return consumptionProfilesName.size();
+}
+
 void DataAnalyzer::realoadConsumptionProfiles()
 {
+    serverDatasetIds.clear();
+    serverDatasetSizes.clear();
     consumptionProfilesCB->clear();
     consumptionProfilesCB->setEnabled(false);
-    consumptionProfilesName = listConsumptionProfiles();
-    if(consumptionProfilesName.size() == 0)
+    int localCount = appendLocalProfiles();
+    if(localCount == 0)
     {
         detectedProfilesLabe->setText("No detected consumption profile");
     }
     else
     {
-        /*Each profile is tagged by its analysis type: a battery icon for a battery
-          profile, the OpenEPT logo for a consumption profile, and no icon for other*/
-        for(int i = 0; i < consumptionProfilesName.size(); i++)
-        {
-            QString type = profileAnalysisType(consumptionProfilesName[i]);
-
-            if(type == "Battery")
-                consumptionProfilesCB->addItem(QIcon(":/images/NewSet/battery.png"), consumptionProfilesName[i]);
-            else if(type == "Consumption")
-                consumptionProfilesCB->addItem(QIcon(":/images/main.png"), consumptionProfilesName[i]);
-            else
-                consumptionProfilesCB->addItem(consumptionProfilesName[i]);
-        }
-
         detectedProfilesLabe->setText("Select one consumption profile");
         consumptionProfilesCB->setEnabled(true);
     }
@@ -215,7 +243,311 @@ QString DataAnalyzer::profileAnalysisType(const QString &profilePath)
 
 void DataAnalyzer::onRealoadConsumptionProfiles()
 {
-    realoadConsumptionProfiles();
+    QDialog dialog(this);
+    dialog.setWindowTitle("Reload profiles");
+    QVBoxLayout *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel("Reload local profiles from the workspace.", &dialog));
+
+    QCheckBox *serverCheck = new QCheckBox("Also load datasets from the server", &dialog);
+    layout->addWidget(serverCheck);
+
+    layout->addWidget(new QLabel("API token (optional — needed for private/draft datasets):", &dialog));
+    QLineEdit *tokenEdit = new QLineEdit(&dialog);
+    tokenEdit->setEchoMode(QLineEdit::Password);
+    tokenEdit->setText(QSettings().value("publish/apiToken").toString());
+    tokenEdit->setEnabled(false);
+    layout->addWidget(tokenEdit);
+
+    connect(serverCheck, &QCheckBox::toggled, tokenEdit, &QLineEdit::setEnabled);
+
+    QDialogButtonBox *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(box);
+    connect(box, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    if(dialog.exec() != QDialog::Accepted) return;
+
+    serverDatasetIds.clear();
+    serverDatasetSizes.clear();
+    serverToken.clear();
+    consumptionProfilesCB->clear();
+    consumptionProfilesCB->setEnabled(false);
+
+    int serverCount = 0;
+    if(serverCheck->isChecked())
+    {
+        serverToken = tokenEdit->text().trimmed();
+        if(!serverToken.isEmpty()) QSettings().setValue("publish/apiToken", serverToken);
+        serverCount = appendServerProfiles(serverToken);
+        if(serverCount > 0) consumptionProfilesCB->insertSeparator(consumptionProfilesCB->count());
+    }
+
+    int localCount = appendLocalProfiles();
+
+    if(serverCount + localCount > 0)
+    {
+        consumptionProfilesCB->setEnabled(true);
+        detectedProfilesLabe->setText(serverCount > 0
+            ? QString("%1 server + %2 local profile(s)").arg(serverCount).arg(localCount)
+            : "Select one consumption profile");
+    }
+    else
+    {
+        detectedProfilesLabe->setText("No detected consumption profile");
+    }
+}
+
+int DataAnalyzer::appendServerProfiles(const QString &token)
+{
+    const QString base = "https://openept.net";
+    QString path = token.isEmpty() ? "/api/datasets/public" : "/api/datasets";
+
+    QNetworkAccessManager nam;
+    QNetworkRequest req(QUrl(base + path));
+    if(!token.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token.toUtf8());
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+
+    QProgressDialog progress("Loading datasets from server...", QString(), 0, 0, this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    progress.setValue(0);
+
+    QNetworkReply *reply = nam.get(req);
+    { QEventLoop loop; connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit); loop.exec(); }
+    int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    QByteArray raw = reply->readAll();
+    QString err = reply->errorString();
+    reply->deleteLater();
+    progress.close();
+
+    if(status != 200)
+    {
+        QString detail = QJsonDocument::fromJson(raw).object().value("detail").toString();
+        if(detail.isEmpty()) detail = status > 0 ? ("HTTP " + QString::number(status)) : err;
+        QMessageBox::warning(this, "Server datasets", "Could not load server datasets:\n" + detail);
+        return 0;
+    }
+
+    QJsonArray datasets = QJsonDocument::fromJson(raw).object().value("datasets").toArray();
+    int added = 0;
+    for(const QJsonValue &v : datasets)
+    {
+        QJsonObject d = v.toObject();
+        int id = d.value("id").toInt();
+        QString title = d.value("title").toString();
+        QString category = d.value("category").toString();
+        bool published = d.value("published").toInt() != 0 || d.value("published").toBool();
+
+        QString label = QString("[server%1] %2 (#%3)")
+            .arg(published ? "" : ", draft").arg(title.isEmpty() ? QString("dataset") : title).arg(id);
+
+        QIcon icon = (category == "battery") ? QIcon(":/images/NewSet/battery.png")
+                   : (category == "consumption") ? QIcon(":/images/main.png") : QIcon();
+        qint64 zipBytes = (qint64)d.value("original_bytes").toDouble();
+        if(zipBytes <= 0) zipBytes = (qint64)d.value("total_size").toDouble();
+
+        consumptionProfilesCB->addItem(icon, label);
+        serverDatasetIds.insert(label, id);
+        serverDatasetSizes.insert(label, zipBytes);
+        added++;
+    }
+    return added;
+}
+
+bool DataAnalyzer::downloadServerDataset(int id, const QString &token, qint64 knownTotal, QString *outRelPath)
+{
+    const QString base = "https://openept.net";
+    QString zipPath = QDir::tempPath() + QString("/openept_dataset_%1.zip").arg(id);
+    if(QFile::exists(zipPath)) QFile::remove(zipPath);
+
+    QUrl url(base + QString("/api/datasets/%1/download").arg(id));
+    QNetworkAccessManager nam;
+
+    auto makeReq = [&](const QByteArray &range) {
+        QNetworkRequest r(url);
+        if(!token.isEmpty()) r.setRawHeader("Authorization", "Bearer " + token.toUtf8());
+        r.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+        r.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
+        if(!range.isEmpty()) r.setRawHeader("Range", range);
+        return r;
+    };
+
+    qint64 total = 0;
+    bool rangeSupported = false;
+    {
+        QNetworkReply *probe = nam.get(makeReq("bytes=0-0"));
+        QEventLoop ploop;
+        connect(probe, &QNetworkReply::metaDataChanged, &ploop, &QEventLoop::quit);
+        connect(probe, &QNetworkReply::finished, &ploop, &QEventLoop::quit);
+        ploop.exec();
+        int st = probe->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        QByteArray cr = probe->rawHeader("Content-Range");
+        if(st == 206 && cr.contains('/'))
+        {
+            total = cr.mid(cr.indexOf('/') + 1).trimmed().toLongLong();
+            rangeSupported = (total > 0);
+        }
+        probe->abort();
+        probe->deleteLater();
+    }
+    if(total <= 0) total = knownTotal;
+
+    QFile zipFile(zipPath);
+    if(!zipFile.open(QIODevice::WriteOnly))
+    {
+        QMessageBox::critical(this, "Download", "Cannot create a temporary file for the download.");
+        return false;
+    }
+
+    QProgressDialog progress("Downloading dataset...", "Cancel", 0, 100, this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    progress.setValue(0);
+
+    QElapsedTimer clock; clock.start();
+    qint64 lastUpdateMs = 0;
+    qint64 received = 0;
+
+    auto showProgress = [&](const QString &mode){
+        qint64 now = clock.elapsed();
+        if(now - lastUpdateMs < 150 && total > 0 && received < total) return;
+        lastUpdateMs = now;
+        double mb = received / (1024.0 * 1024.0);
+        double speed = now > 0 ? (mb / (now / 1000.0)) : 0.0;
+        if(total > 0)
+        {
+            progress.setMaximum(100);
+            progress.setValue((int)(received * 100 / total));
+            progress.setLabelText(QString("Downloading%1: %2 / %3 MB (%4%)  —  %5 MB/s")
+                                  .arg(mode).arg(mb, 0, 'f', 1).arg(total / (1024.0 * 1024.0), 0, 'f', 1)
+                                  .arg(received * 100 / total).arg(speed, 0, 'f', 1));
+        }
+        else
+        {
+            progress.setMaximum(0);
+            progress.setLabelText(QString("Downloading%1: %2 MB  —  %3 MB/s").arg(mode).arg(mb, 0, 'f', 1).arg(speed, 0, 'f', 1));
+        }
+    };
+
+    bool aborted = false;
+    bool failed = false;
+    QString failMsg;
+
+    if(rangeSupported && total > 1024 * 1024)
+    {
+        const int segCount = 6;
+        zipFile.resize(total);
+        qint64 segSize = (total + segCount - 1) / segCount;
+
+        QVector<QNetworkReply*> replies;
+        QVector<qint64> offset;
+        int finishedCount = 0;
+        QEventLoop loop;
+
+        for(int i = 0; i < segCount; i++)
+        {
+            qint64 a = (qint64)i * segSize;
+            if(a >= total) break;
+            qint64 b = qMin(a + segSize, total) - 1;
+            int idx = replies.size();
+            offset.append(a);
+            QNetworkReply *rep = nam.get(makeReq("bytes=" + QByteArray::number(a) + "-" + QByteArray::number(b)));
+            replies.append(rep);
+            connect(rep, &QNetworkReply::readyRead, this, [&, idx, rep](){
+                QByteArray d = rep->readAll();
+                zipFile.seek(offset[idx]);
+                zipFile.write(d);
+                offset[idx] += d.size();
+                received += d.size();
+                showProgress(" (parallel)");
+            });
+            connect(rep, &QNetworkReply::finished, this, [&, rep](){
+                if(rep->error() != QNetworkReply::NoError && rep->error() != QNetworkReply::OperationCanceledError)
+                { failed = true; failMsg = rep->errorString(); }
+                finishedCount++;
+                if(finishedCount >= replies.size()) loop.quit();
+            });
+        }
+        QMetaObject::Connection cc = connect(&progress, &QProgressDialog::canceled, this, [&](){
+            aborted = true;
+            for(QNetworkReply *r : replies) r->abort();
+        });
+        loop.exec();
+        disconnect(cc);
+        for(QNetworkReply *r : replies) r->deleteLater();
+    }
+    else
+    {
+        QNetworkReply *reply = nam.get(makeReq(QByteArray()));
+        connect(reply, &QNetworkReply::readyRead, this, [&](){
+            QByteArray d = reply->readAll();
+            zipFile.write(d);
+            received += d.size();
+            showProgress("");
+        });
+        QMetaObject::Connection cc = connect(&progress, &QProgressDialog::canceled, reply, &QNetworkReply::abort);
+        { QEventLoop loop; connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit); loop.exec(); }
+        disconnect(cc);
+        int st = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        aborted = (reply->error() == QNetworkReply::OperationCanceledError);
+        QByteArray tail = reply->readAll();
+        zipFile.write(tail);
+        received += tail.size();
+        if(!aborted && (st < 200 || st >= 300)) { failed = true; failMsg = "HTTP " + QString::number(st) + ": " + reply->errorString(); }
+        reply->deleteLater();
+    }
+
+    zipFile.close();
+    progress.close();
+
+    if(aborted) { QFile::remove(zipPath); return false; }
+    if(failed)
+    {
+        QFile::remove(zipPath);
+        QMessageBox::critical(this, "Download failed", failMsg);
+        return false;
+    }
+
+    QString name = QString("Server/server_%1").arg(id);
+    QString target = wsDirPath + "/" + name;
+    QDir().mkpath(target);
+
+    QProgressDialog unzipProgress("Extracting dataset...", QString(), 0, 0, this);
+    unzipProgress.setWindowModality(Qt::WindowModal);
+    unzipProgress.setMinimumDuration(0);
+    unzipProgress.setValue(0);
+    QApplication::processEvents();
+
+    QProcess unzip;
+#ifdef Q_OS_WIN
+    unzip.start("powershell", QStringList() << "-NoProfile" << "-Command"
+                << QString("Expand-Archive -Path '%1' -DestinationPath '%2' -Force").arg(zipPath, target));
+#else
+    unzip.start("unzip", QStringList() << "-o" << "-q" << zipPath << "-d" << target);
+#endif
+    bool started = unzip.waitForStarted(5000);
+    if(started) unzip.waitForFinished(-1);
+    unzipProgress.close();
+    QFile::remove(zipPath);
+
+    if(!started || unzip.exitStatus() != QProcess::NormalExit || unzip.exitCode() != 0)
+    {
+        QMessageBox::critical(this, "Extract failed",
+                              "Unable to extract the dataset archive.\n" + QString(unzip.readAllStandardError()));
+        return false;
+    }
+
+    QString found;
+    QDirIterator it(target, QStringList() << "OpenEPT.txt", QDir::Files, QDirIterator::Subdirectories);
+    if(it.hasNext()) found = QFileInfo(it.next()).absolutePath();
+    if(found.isEmpty())
+    {
+        QMessageBox::critical(this, "Extract failed", "The downloaded archive has no OpenEPT.txt profile.");
+        return false;
+    }
+
+    *outRelPath = QDir(wsDirPath).relativeFilePath(found);
+    return true;
 }
 
 void DataAnalyzer::onConsumptionProfileChanged(int index)
@@ -249,17 +581,26 @@ void DataAnalyzer::onLoadConsumptionProfileData()
         return;
     }
 
-    counter = profileCounters.value(selectedConsumptionProfile, 0) + 1;
-    profileCounters[selectedConsumptionProfile] = counter;
-    title = selectedConsumptionProfile.section('/', -1);
+    QString profilePath = selectedConsumptionProfile;
+    if(serverDatasetIds.contains(selectedConsumptionProfile))
+    {
+        QString localRel;
+        qint64 knownTotal = serverDatasetSizes.value(selectedConsumptionProfile, 0);
+        if(!downloadServerDataset(serverDatasetIds.value(selectedConsumptionProfile), serverToken, knownTotal, &localRel)) return;
+        profilePath = localRel;
+    }
+
+    counter = profileCounters.value(profilePath, 0) + 1;
+    profileCounters[profilePath] = counter;
+    title = profilePath.section('/', -1);
     if(counter > 1) title += " (" + QString::number(counter) + ")";
 
-    profile = new DataAnalyzerProfile(wsDirPath, selectedConsumptionProfile);
+    profile = new DataAnalyzerProfile(wsDirPath, profilePath);
     profiles.append(profile);
 
     /*The tab icon follows the profile type: battery, OpenEPT for consumption, and the
       default icon is kept for an other/untyped profile*/
-    QString profileType = profileAnalysisType(selectedConsumptionProfile);
+    QString profileType = profileAnalysisType(profilePath);
     if(profileType == "Battery") profile->setWindowIcon(QIcon(":/images/NewSet/battery.png"));
     else if(profileType == "Consumption") profile->setWindowIcon(QIcon(":/images/main.png"));
 

@@ -57,12 +57,19 @@ private:
     QString                             wsDirPath;
     QString                             selectedConsumptionProfile;
 
+    QMap<QString, int>                  serverDatasetIds;
+    QMap<QString, qint64>               serverDatasetSizes;
+    QString                             serverToken;
+
     QVector<DataAnalyzerProfile*>       profiles;
     QMap<QString, int>                  profileCounters;
 
     QStringList                         listConsumptionProfiles();
     void                                listConsumptionProfilesInDir(QDir dir, QString relativePath, QStringList& profiles, int depth);
     void                                realoadConsumptionProfiles();
+    int                                 appendLocalProfiles();
+    int                                 appendServerProfiles(const QString &token);
+    bool                                downloadServerDataset(int id, const QString &token, qint64 knownTotal, QString *outRelPath);
     QString                             profileAnalysisType(const QString &profilePath);
     QMdiSubWindow*                      subWindowFor(DataAnalyzerProfile *profile);
     void                                attachProfile(DataAnalyzerProfile *profile, QString title);

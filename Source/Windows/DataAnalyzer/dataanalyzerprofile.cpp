@@ -1,5 +1,6 @@
 #include "dataanalyzerprofile.h"
 #include "Windows/Device/profiletypedialog.h"
+#include "publishdatasetwnd.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -125,6 +126,10 @@ DataAnalyzerProfile::DataAnalyzerProfile(QString aWsDirPath, QString aProfileNam
     QAction *profileTypeAction = plotsToolBar->addAction(QIcon(QPixmap(":/images/NewSet/setting.png")), "Profile type");
     profileTypeAction->setToolTip("Edit the analysis type of this profile (Battery / Consumption / Other) and the battery name and capacity");
     connect(profileTypeAction, SIGNAL(triggered(bool)), this, SLOT(onEditProfileType()));
+
+    QAction *publishAction = plotsToolBar->addAction(QIcon(QPixmap(":/images/NewSet/save.png")), "Publish / Zip");
+    publishAction->setToolTip("Fill dataset metadata and package the measurement into a .zip for publishing");
+    connect(publishAction, SIGNAL(triggered(bool)), this, SLOT(onPublishDataset()));
 
     /*Spacer pushes the analysis specific icon to the right*/
     QWidget *toolBarSpacer = new QWidget(plotsToolBar);
@@ -809,6 +814,12 @@ multicycle_summary_t DataAnalyzerProfile::prvAnalyzeCycleSummary(int listIndex)
     }
 
     return s;
+}
+
+void DataAnalyzerProfile::onPublishDataset()
+{
+    PublishDatasetWnd dialog(wsDirPath + "/" + profileName, this);
+    dialog.exec();
 }
 
 void DataAnalyzerProfile::onMultiCycleAnalysis()

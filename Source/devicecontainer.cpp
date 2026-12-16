@@ -9,6 +9,7 @@
 #define DEVICECONTAINER_UV_WATCH_GRACE_MS      60000
 #define DEVICECONTAINER_UV_WATCH_POLL_MS       5000
 #define DEVICECONTAINER_UV_WATCH_POLLS         6
+#define DEVICECONTAINER_DIR_STRUCTURE_VERSION  "1"
 #include <devicecontainer.h>
 #include "devicecontainer.h"
 
@@ -1008,6 +1009,25 @@ void DeviceContainer::onDeviceWndAcquisitionStart()
         {
             fileProcessing->appendSummaryFile("EP Enabled: " + QString::number(epEnabled));
             fileProcessing->appendSummaryFile("Acquisiton start: " + QDateTime::currentDateTime().toString());
+
+            QDateTime now = QDateTime::currentDateTime();
+            fileProcessing->appendSummaryFile("Acquisition start ISO: " + now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate));
+            fileProcessing->appendSummaryFile("OpenEPT version: " + QString(APP_VERSION));
+            fileProcessing->appendSummaryFile("Directory structure version: " + QString(DEVICECONTAINER_DIR_STRUCTURE_VERSION));
+
+            QString deviceName;
+            device->getName(&deviceName);
+            fileProcessing->appendSummaryFile("Acquisition platform: EPP");
+            fileProcessing->appendSummaryFile("Device name: " + deviceName);
+
+            QString fwVersion = device->parameters()->getParamVariant("fwVersion").toString();
+            if(!fwVersion.isEmpty()) fileProcessing->appendSummaryFile("Firmware version: " + fwVersion);
+
+            if(samplingPeriodMs > 0)
+            {
+                fileProcessing->appendSummaryFile("Sampling period [ms]: " + QString::number(samplingPeriodMs, 'f', 6));
+                fileProcessing->appendSummaryFile("Sampling rate [Hz]: " + QString::number(1000.0 / samplingPeriodMs, 'f', 3));
+            }
         }
     }
 }
@@ -1024,6 +1044,10 @@ void DeviceContainer::onDeviceWndAcquisitionStop()
         if(globalSaveToFileEnabled && (consumptionProfileNameExists == false))
         {
             fileProcessing->appendSummaryFile("Acquisiton stop: " + QDateTime::currentDateTime().toString());
+            {
+                QDateTime now = QDateTime::currentDateTime();
+                fileProcessing->appendSummaryFile("Acquisition stop ISO: " + now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate));
+            }
             writeProfileAnalysisType();
             consumptionProfileNameExists = true;
         }
@@ -1043,6 +1067,10 @@ void DeviceContainer::onDeviceWndAcquisitionPause()
           if(globalSaveToFileEnabled && (consumptionProfileNameExists == false))
         {
             fileProcessing->appendSummaryFile("Acquisiton stop: " + QDateTime::currentDateTime().toString());
+            {
+                QDateTime now = QDateTime::currentDateTime();
+                fileProcessing->appendSummaryFile("Acquisition stop ISO: " + now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate));
+            }
             writeProfileAnalysisType();
             consumptionProfileNameExists = true;
         }

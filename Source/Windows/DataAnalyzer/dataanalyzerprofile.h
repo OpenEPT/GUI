@@ -57,6 +57,7 @@ public slots:
     void                                onBatteryCycleSelected(int listIndex);
     void                                onBatteryFullMarkersSaved(QVector<QPair<QString, int>> markers);
     void                                onMultiCycleAnalysis();
+    void                                onPublishDataset();
     void                                updateProgress(int percentage);
     void                                updateProgressText(QString text);
 
