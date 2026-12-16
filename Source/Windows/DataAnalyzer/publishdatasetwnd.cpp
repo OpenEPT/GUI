@@ -1,22 +1,10 @@
 #include "publishdatasetwnd.h"
 
 #include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QFormLayout>
-#include <QScrollArea>
-#include <QTabWidget>
-#include <QComboBox>
-#include <QLineEdit>
-#include <QPlainTextEdit>
-#include <QDateTimeEdit>
-#include <QPushButton>
-#include <QCheckBox>
-#include <QLabel>
-#include <QProgressBar>
-#include <QPlainTextEdit>
-#include <QListWidget>
-#include <QFileDialog>
-#include <QTime>
+#include <QQuickWidget>
+#include <QQmlContext>
+#include <QQmlError>
+#include <QDebug>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -28,7 +16,6 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QProgressDialog>
 #include <QStandardPaths>
 #include <QRegularExpression>
 #include <QSettings>
@@ -39,72 +26,34 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QDateTime>
-#include <QMessageBox>
-#include <QInputDialog>
+#include <QTime>
+#include <QVariantMap>
 #include <QApplication>
+#include <algorithm>
 #include <qmath.h>
 
 #define PUBLISH_SCHEMA_VERSION   "1.2.0"
 #define PUBLISH_METADATA_FILE    "metadata.json"
 #define PUBLISH_BASE_URL         "https://openept.net"
 
-static void prvSetWidgetText(QWidget *w, const QString &value)
-{
-    if(QListWidget *lw = qobject_cast<QListWidget*>(w))
-    {
-        lw->clear();
-        for(const QString &s : value.split(","))
-            if(!s.trimmed().isEmpty()) lw->addItem(s.trimmed());
-        return;
-    }
-    if(QDateTimeEdit *de = qobject_cast<QDateTimeEdit*>(w))
-    {
-        QDateTime dt = QDateTime::fromString(value, Qt::ISODate);
-        if(!dt.isValid()) dt = QDateTime::currentDateTime();
-        de->setDateTime(dt);
-        return;
-    }
-    if(QComboBox *cb = qobject_cast<QComboBox*>(w))
-    {
-        int idx = cb->findText(value);
-        if(idx < 0 && !value.isEmpty()) { cb->addItem(value); idx = cb->findText(value); }
-        if(idx >= 0) cb->setCurrentIndex(idx);
-        return;
-    }
-    if(QLineEdit *le = qobject_cast<QLineEdit*>(w)) { le->setText(value); return; }
-    if(QPlainTextEdit *pe = qobject_cast<QPlainTextEdit*>(w)) { pe->setPlainText(value); return; }
-}
-
-static QString prvWidgetText(QWidget *w)
-{
-    if(QListWidget *lw = qobject_cast<QListWidget*>(w))
-    {
-        QStringList items;
-        for(int i = 0; i < lw->count(); i++) items << lw->item(i)->text();
-        return items.join(", ");
-    }
-    if(QDateTimeEdit *de = qobject_cast<QDateTimeEdit*>(w)) return de->dateTime().toString(Qt::ISODate);
-    if(QComboBox *cb = qobject_cast<QComboBox*>(w)) return cb->currentText().trimmed();
-    if(QLineEdit *le = qobject_cast<QLineEdit*>(w)) return le->text().trimmed();
-    if(QPlainTextEdit *pe = qobject_cast<QPlainTextEdit*>(w)) return pe->toPlainText().trimmed();
-    return QString();
-}
-
 PublishDatasetWnd::PublishDatasetWnd(const QString &aMeasurementDir, QWidget *parent) :
     QDialog(parent)
 {
     measurementDir = aMeasurementDir;
-    cancelRequested = false;
+    compressionLevel = 9;
+    m_progress = 0;
     dirty = false;
+    cancelRequested = false;
     netMgr = nullptr;
     currentReply = nullptr;
     upFile = nullptr;
     upBuffered = false;
     upPublished = false;
     upSize = 0;
+
     setWindowTitle("Publish / Zip dataset");
     setAttribute(Qt::WA_DeleteOnClose, false);
-    resize(720, 760);
+    resize(860, 840);
 
     QFile file(measurementDir + "/OpenEPT.txt");
     if(file.open(QIODevice::ReadOnly | QIODevice::Text))
@@ -115,34 +64,60 @@ PublishDatasetWnd::PublishDatasetWnd(const QString &aMeasurementDir, QWidget *pa
             QString line = in.readLine();
             int sep = line.indexOf(":");
             if(sep <= 0) continue;
-            QString key = line.left(sep).trimmed();
-            QString value = line.mid(sep + 1).trimmed();
-            if(!summary.contains(key)) summary.insert(key, value);
+            QString k = line.left(sep).trimmed();
+            QString v = line.mid(sep + 1).trimmed();
+            if(!summary.contains(k)) summary.insert(k, v);
         }
         file.close();
     }
 
     QString analysis = summaryValue(summary, "Analysis Type");
-    if(analysis.contains("Batt", Qt::CaseInsensitive)) acquisitionType = "battery";
-    else if(!analysis.isEmpty()) acquisitionType = "consumption";
-    else acquisitionType = QDir(measurementDir + "/Cycles").exists() ? "battery" : "consumption";
+    QString acqType;
+    if(analysis.contains("Batt", Qt::CaseInsensitive)) acqType = "battery";
+    else if(!analysis.isEmpty()) acqType = "consumption";
+    else acqType = QDir(measurementDir + "/Cycles").exists() ? "battery" : "consumption";
+
+    bool sevenAvailable = !QStandardPaths::findExecutable("7z").isEmpty()
+                          || !QStandardPaths::findExecutable("7za").isEmpty()
+                          || !QStandardPaths::findExecutable("7zr").isEmpty();
+#ifdef Q_OS_WIN
+    m_cycleSelectionAvailable = sevenAvailable;
+#else
+    m_cycleSelectionAvailable = true;
+    Q_UNUSED(sevenAvailable);
+#endif
+
+    {
+        QDir cyclesDir(measurementDir + "/Cycles");
+        if(cyclesDir.exists())
+        {
+            QStringList names = cyclesDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            std::sort(names.begin(), names.end(), [](const QString &a, const QString &b){
+                QRegularExpression re("(\\d+)");
+                return re.match(a).captured(1).toInt() < re.match(b).captured(1).toInt();
+            });
+            m_allCycles = names;
+            if(!m_cycleSelectionAvailable)
+                for(const QString &c : m_allCycles) m_selectedCycles.insert(c);
+            else if(!m_allCycles.isEmpty())
+                m_selectedCycles.insert(m_allCycles.first());
+        }
+    }
 
     buildFields();
-    buildUi();
+    setValue("general", "acquisition_type", acqType);
     autofill();
-    bool jsonLoaded = loadExistingJson();
-    updateGroupVisibility();
+    loadExistingJson();
 
-    if(fieldText("measurement", "number_of_samples").isEmpty())
+    if(fieldValueConst("measurement", "number_of_samples").isEmpty())
     {
         long long n = countSamples();
         if(n >= 0)
         {
-            setFieldValue("measurement", "number_of_samples", QString::number(n));
+            setValue("measurement", "number_of_samples", QString::number(n));
             recomputeDuration();
         }
     }
-    Q_UNUSED(jsonLoaded);
 
     QString folder = QFileInfo(measurementDir).fileName();
     QString candidate = measurementDir + "/" + folder + ".zip";
@@ -155,76 +130,44 @@ PublishDatasetWnd::PublishDatasetWnd(const QString &aMeasurementDir, QWidget *pa
     if(!candidate.isEmpty())
     {
         lastZipPath = candidate;
-        uploadButton->setEnabled(true);
-        setStatus("Existing archive found: " + QFileInfo(candidate).fileName(), 0);
+        m_status = "Existing archive found: " + QFileInfo(candidate).fileName();
     }
 
-    loadPresetList();
-    connectDirtyTracking();
+    QVBoxLayout *lay = new QVBoxLayout(this);
+    lay->setContentsMargins(0, 0, 0, 0);
+    QQuickWidget *quick = new QQuickWidget(this);
+    quick->rootContext()->setContextProperty("publish", this);
+    quick->setResizeMode(QQuickWidget::SizeRootObjectToView);
+    quick->setSource(QUrl("qrc:/publish/PublishForm.qml"));
+    if(quick->status() == QQuickWidget::Error)
+        for(const QQmlError &e : quick->errors())
+            qWarning() << "PublishForm QML error:" << e.toString();
+    lay->addWidget(quick);
 }
 
-bool PublishDatasetWnd::loadExistingJson()
+QString PublishDatasetWnd::measurementName() const
 {
-    QFile f(measurementDir + "/" + PUBLISH_METADATA_FILE);
-    if(!f.open(QIODevice::ReadOnly)) return false;
-    QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
-    f.close();
-    if(root.isEmpty()) return false;
-
-    for(publish_field_t &fld : fields)
-    {
-        if(fld.widget == nullptr) continue;
-        if(!root.contains(fld.group)) continue;
-        QJsonObject g = root.value(fld.group).toObject();
-        if(!g.contains(fld.key)) continue;
-        QJsonValue v = g.value(fld.key);
-
-        QString text;
-        if(v.isBool()) text = v.toBool() ? "true" : "false";
-        else if(v.isDouble())
-            text = (fld.type == "int") ? QString::number((long long)v.toDouble())
-                                       : QString::number(v.toDouble(), 'g', 10);
-        else if(v.isArray())
-        {
-            QStringList parts;
-            for(const QJsonValue &e : v.toArray()) parts << e.toString();
-            text = parts.join(", ");
-        }
-        else text = v.toString();
-
-        prvSetWidgetText(fld.widget, text);
-    }
-    return true;
+    return QFileInfo(measurementDir).fileName();
 }
 
-void PublishDatasetWnd::connectDirtyTracking()
+QString PublishDatasetWnd::savedToken() const
 {
-    for(const publish_field_t &fld : fields)
-    {
-        if(fld.widget == nullptr) continue;
-        if(QComboBox *cb = qobject_cast<QComboBox*>(fld.widget))
-            connect(cb, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int){ markDirty(); });
-        else if(QLineEdit *le = qobject_cast<QLineEdit*>(fld.widget))
-            connect(le, &QLineEdit::textEdited, this, [this](const QString&){ markDirty(); });
-        else if(QPlainTextEdit *pe = qobject_cast<QPlainTextEdit*>(fld.widget))
-            connect(pe, &QPlainTextEdit::textChanged, this, [this](){ markDirty(); });
-        else if(QDateTimeEdit *de = qobject_cast<QDateTimeEdit*>(fld.widget))
-            connect(de, &QDateTimeEdit::dateTimeChanged, this, [this](const QDateTime&){ markDirty(); });
-    }
+    return QSettings().value("publish/apiToken").toString();
 }
 
-void PublishDatasetWnd::markDirty()
+void PublishDatasetWnd::setCycleSelected(const QString &name, bool on)
 {
-    if(dirty) return;
-    dirty = true;
+    if(!m_cycleSelectionAvailable) return;
+    if(on) m_selectedCycles.insert(name);
+    else m_selectedCycles.remove(name);
+    markDirty();
+}
 
-    if(!lastZipPath.isEmpty())
-    {
-        QFile::remove(lastZipPath);
-        lastZipPath.clear();
-        uploadButton->setEnabled(false);
-        setStatus("Data changed — old archive removed. Regenerate the zip before upload.", 0);
-    }
+bool PublishDatasetWnd::cycleFileExcluded(const QString &rel) const
+{
+    for(const QString &c : m_allCycles)
+        if(!m_selectedCycles.contains(c) && rel.startsWith("Cycles/" + c + "/")) return true;
+    return false;
 }
 
 QString PublishDatasetWnd::summaryValue(const QMap<QString, QString> &map, const QString &key)
@@ -244,7 +187,7 @@ void PublishDatasetWnd::buildFields()
     {
         publish_field_t f;
         f.group = group; f.key = key; f.label = label; f.type = type; f.source = source;
-        f.required = required; f.allowed = allowed; f.unit = unit; f.widget = nullptr;
+        f.required = required; f.allowed = allowed; f.unit = unit;
         fields.append(f);
     };
 
@@ -298,305 +241,68 @@ void PublishDatasetWnd::buildFields()
     add("measurement_summary", "current_sign_convention", "Current sign convention", "enum", "automatic", true,
         QStringList() << "discharge_positive" << "charge_positive" << "load_positive");
 
-    {
-        add("battery", "manufacturer", "Manufacturer", "string", "user", false);
-        add("battery", "battery_model", "Battery model", "string", "user", true);
-        add("battery", "cell_id", "Cell id", "string", "user", false);
-        add("battery", "chemistry", "Chemistry", "enum", "user", true,
-            QStringList() << "Li-ion" << "Li-Po" << "LiFePO4" << "NiMH" << "lead-acid" << "other" << "unknown");
-        add("battery", "form_factor", "Form factor", "string", "user", false);
-        add("battery", "nominal_capacity", "Nominal capacity", "number", "user", false, QStringList(), "Ah");
-        add("battery", "measured_capacity", "Measured capacity", "number", "automatic_or_user", false, QStringList(), "Ah");
-        add("battery", "nominal_voltage", "Nominal voltage", "number", "user", false, QStringList(), "V");
-        add("battery", "maximum_voltage", "Maximum voltage", "number", "user", false, QStringList(), "V");
-        add("battery", "cutoff_voltage", "Cutoff voltage", "number", "user", false, QStringList(), "V");
-        add("battery", "maximum_charge_current", "Maximum charge current", "number", "user", false, QStringList(), "A");
-        add("battery", "maximum_discharge_current", "Maximum discharge current", "number", "user", false, QStringList(), "A");
-        add("battery", "cell_configuration", "Cell configuration", "string", "user", false);
-        add("battery", "cycle_count", "Cycle count (history)", "int", "automatic_or_user", false);
-        add("battery", "state_of_health", "State of health", "number", "automatic_or_user", false, QStringList(), "%");
-        add("battery", "battery_picture", "Battery picture", "image", "user", false);
-        add("battery", "datasheet", "Datasheet (path/URL)", "string", "user", false);
+    add("battery", "manufacturer", "Manufacturer", "string", "user", false);
+    add("battery", "battery_model", "Battery model", "string", "user", true);
+    add("battery", "cell_id", "Cell id", "string", "user", false);
+    add("battery", "chemistry", "Chemistry", "enum", "user", true,
+        QStringList() << "Li-ion" << "Li-Po" << "LiFePO4" << "NiMH" << "lead-acid" << "other" << "unknown");
+    add("battery", "form_factor", "Form factor", "string", "user", false);
+    add("battery", "nominal_capacity", "Nominal capacity", "number", "user", false, QStringList(), "Ah");
+    add("battery", "measured_capacity", "Measured capacity", "number", "automatic_or_user", false, QStringList(), "Ah");
+    add("battery", "nominal_voltage", "Nominal voltage", "number", "user", false, QStringList(), "V");
+    add("battery", "maximum_voltage", "Maximum voltage", "number", "user", false, QStringList(), "V");
+    add("battery", "cutoff_voltage", "Cutoff voltage", "number", "user", false, QStringList(), "V");
+    add("battery", "maximum_charge_current", "Maximum charge current", "number", "user", false, QStringList(), "A");
+    add("battery", "maximum_discharge_current", "Maximum discharge current", "number", "user", false, QStringList(), "A");
+    add("battery", "cell_configuration", "Cell configuration", "string", "user", false);
+    add("battery", "cycle_count", "Cycle count (history)", "int", "automatic_or_user", false);
+    add("battery", "state_of_health", "State of health", "number", "automatic_or_user", false, QStringList(), "%");
+    add("battery", "battery_picture", "Battery picture", "image", "user", false);
+    add("battery", "datasheet", "Datasheet (path/URL)", "string", "user", false);
 
-        add("battery_measurement", "measurement_type", "Measurement type", "enum", "automatic_or_user", true,
-            QStringList() << "charging" << "discharging" << "cycling" << "characterization" << "other");
-        add("battery_measurement", "test_protocol", "Test protocol", "enum", "automatic_or_user", false,
-            QStringList() << "CC" << "CC-CV" << "HPPC" << "pulse_train" << "GITT" << "custom");
-        add("battery_measurement", "initial_soc", "Initial SoC", "number", "automatic_or_user", false, QStringList(), "%");
-        add("battery_measurement", "final_soc", "Final SoC", "number", "automatic_or_user", false, QStringList(), "%");
-        add("battery_measurement", "charge_current", "Charge current", "number", "automatic_or_user", false, QStringList(), "A");
-        add("battery_measurement", "discharge_current", "Discharge current", "number", "automatic_or_user", false, QStringList(), "A");
-        add("battery_measurement", "c_rate", "C-rate", "number", "automatic_or_user", false, QStringList(), "C");
-        add("battery_measurement", "pulse_duration", "Pulse duration", "number", "automatic_or_user", false, QStringList(), "s");
-        add("battery_measurement", "rest_duration", "Rest duration", "number", "automatic_or_user", false, QStringList(), "s");
-        add("battery_measurement", "number_of_cycles", "Number of cycles", "int", "automatic", false);
-        add("battery_measurement", "number_of_completed_cycles", "Completed cycles", "int", "automatic", false);
-        add("battery_measurement", "battery_temperature", "Battery temperature", "number", "automatic_or_user", false, QStringList(), "degC");
-        add("battery_measurement", "load_profile", "Load profile", "string", "automatic_or_user", false);
-        add("battery_measurement", "termination_condition", "Termination condition", "string", "automatic_or_user", false);
-    }
-    {
-        add("consumption", "dut_name", "DUT name", "string", "user", true);
-        add("consumption", "dut_manufacturer", "DUT manufacturer", "string", "user", false);
-        add("consumption", "dut_category", "DUT category", "string", "user", false);
-        add("consumption", "processor", "Processor", "string", "user", false);
-        add("consumption", "processor_frequency", "Processor frequency", "number", "user", false, QStringList(), "Hz");
-        add("consumption", "operating_system", "Operating system", "string", "user", false);
-        add("consumption", "supply_voltage", "Supply voltage", "number", "automatic_or_user", false, QStringList(), "V");
-        add("consumption", "power_source", "Power source", "enum", "user", false, QStringList() << "battery" << "power_supply" << "other");
-        add("consumption", "firmware_repository", "Firmware repository", "string", "user", false);
-        add("consumption", "firmware_commit", "Firmware commit", "string", "user", false);
-        add("consumption", "communication_interfaces", "Communication interfaces", "array", "user", false);
-        add("consumption", "workload", "Workload", "string", "user", false);
-        add("consumption", "operating_mode", "Operating mode", "string", "user", false);
-        add("consumption", "dut_picture", "DUT picture", "image", "user", false);
-        add("consumption", "dut_datasheet", "DUT datasheet (path/URL)", "string", "user", false);
+    add("battery_measurement", "measurement_type", "Measurement type", "enum", "automatic_or_user", true,
+        QStringList() << "charging" << "discharging" << "cycling" << "characterization" << "other");
+    add("battery_measurement", "test_protocol", "Test protocol", "enum", "automatic_or_user", false,
+        QStringList() << "CC" << "CC-CV" << "HPPC" << "pulse_train" << "GITT" << "custom");
+    add("battery_measurement", "initial_soc", "Initial SoC", "number", "automatic_or_user", false, QStringList(), "%");
+    add("battery_measurement", "final_soc", "Final SoC", "number", "automatic_or_user", false, QStringList(), "%");
+    add("battery_measurement", "charge_current", "Charge current", "number", "automatic_or_user", false, QStringList(), "A");
+    add("battery_measurement", "discharge_current", "Discharge current", "number", "automatic_or_user", false, QStringList(), "A");
+    add("battery_measurement", "c_rate", "C-rate", "number", "automatic_or_user", false, QStringList(), "C");
+    add("battery_measurement", "pulse_duration", "Pulse duration", "number", "automatic_or_user", false, QStringList(), "s");
+    add("battery_measurement", "rest_duration", "Rest duration", "number", "automatic_or_user", false, QStringList(), "s");
+    add("battery_measurement", "number_of_cycles", "Number of cycles", "int", "automatic", false);
+    add("battery_measurement", "number_of_completed_cycles", "Completed cycles", "int", "automatic", false);
+    add("battery_measurement", "battery_temperature", "Battery temperature", "number", "automatic_or_user", false, QStringList(), "degC");
+    add("battery_measurement", "load_profile", "Load profile", "string", "automatic_or_user", false);
+    add("battery_measurement", "termination_condition", "Termination condition", "string", "automatic_or_user", false);
+    if(!m_allCycles.isEmpty())
+        add("battery_measurement", "cycles_select", "Cycles to upload", "cycles", "automatic", false);
 
-        add("consumption_measurement", "measurement_type", "Measurement type", "enum", "user", true,
-            QStringList() << "energy_profiling" << "benchmark" << "sleep_current" << "transient_analysis" << "other");
-        add("consumption_measurement", "workload_type", "Workload type", "enum", "user", false,
-            QStringList() << "periodic" << "continuous" << "event_driven");
-        add("consumption_measurement", "operating_period", "Operating period", "number", "automatic_or_user", false, QStringList(), "s");
-        add("consumption_measurement", "duty_cycle", "Duty cycle", "number", "automatic_or_user", false, QStringList(), "%");
-        add("consumption_measurement", "number_of_operating_cycles", "Operating cycles", "int", "automatic_or_user", false);
-        add("consumption_measurement", "payload_size", "Payload size", "int", "user", false, QStringList(), "bytes");
-    }
-}
+    add("consumption", "dut_name", "DUT name", "string", "user", true);
+    add("consumption", "dut_manufacturer", "DUT manufacturer", "string", "user", false);
+    add("consumption", "dut_category", "DUT category", "string", "user", false);
+    add("consumption", "processor", "Processor", "string", "user", false);
+    add("consumption", "processor_frequency", "Processor frequency", "number", "user", false, QStringList(), "Hz");
+    add("consumption", "operating_system", "Operating system", "string", "user", false);
+    add("consumption", "supply_voltage", "Supply voltage", "number", "automatic_or_user", false, QStringList(), "V");
+    add("consumption", "power_source", "Power source", "enum", "user", false, QStringList() << "battery" << "power_supply" << "other");
+    add("consumption", "firmware_repository", "Firmware repository", "string", "user", false);
+    add("consumption", "firmware_commit", "Firmware commit", "string", "user", false);
+    add("consumption", "communication_interfaces", "Communication interfaces", "array", "user", false);
+    add("consumption", "workload", "Workload", "string", "user", false);
+    add("consumption", "operating_mode", "Operating mode", "string", "user", false);
+    add("consumption", "dut_picture", "DUT picture", "image", "user", false);
+    add("consumption", "dut_datasheet", "DUT datasheet (path/URL)", "string", "user", false);
 
-void PublishDatasetWnd::buildUi()
-{
-    QVBoxLayout *mainLayout = new QVBoxLayout(this);
-
-    QHBoxLayout *presetLayout = new QHBoxLayout();
-    presetLayout->addWidget(new QLabel("Preset:", this));
-    presetCombo = new QComboBox(this);
-    presetLayout->addWidget(presetCombo, 1);
-    QPushButton *presetSave = new QPushButton("Save as preset", this);
-    QPushButton *presetDelete = new QPushButton("Delete preset", this);
-    presetLayout->addWidget(presetSave);
-    presetLayout->addWidget(presetDelete);
-    mainLayout->addLayout(presetLayout);
-
-    tabs = new QTabWidget(this);
-    mainLayout->addWidget(tabs, 1);
-
-    QStringList groupOrder;
-    for(const publish_field_t &f : fields)
-        if(!groupOrder.contains(f.group)) groupOrder.append(f.group);
-
-    for(const QString &group : groupOrder)
-    {
-        QWidget *page = new QWidget();
-        QFormLayout *form = new QFormLayout(page);
-
-        for(int i = 0; i < fields.size(); i++)
-        {
-            if(fields[i].group != group) continue;
-            publish_field_t &f = fields[i];
-
-            QWidget *w = nullptr;
-            QWidget *rowWidget = nullptr;
-            if(f.type == "enum" || f.type == "bool")
-            {
-                QComboBox *cb = new QComboBox(page);
-                if(!f.required || f.type == "bool") cb->addItem("");
-                if(f.type == "bool") cb->addItems(QStringList() << "true" << "false");
-                else cb->addItems(f.allowed);
-                w = cb;
-            }
-            else if(f.type == "text")
-            {
-                QPlainTextEdit *pe = new QPlainTextEdit(page);
-                pe->setMaximumHeight(60);
-                w = pe;
-            }
-            else if(f.type == "date")
-            {
-                QDateTimeEdit *de = new QDateTimeEdit(page);
-                de->setDisplayFormat("yyyy-MM-dd HH:mm:ss");
-                de->setCalendarPopup(true);
-                de->setDateTime(QDateTime::currentDateTime());
-                w = de;
-            }
-            else if(f.type == "images")
-            {
-                QWidget *cont = new QWidget(page);
-                QHBoxLayout *h = new QHBoxLayout(cont);
-                h->setContentsMargins(0, 0, 0, 0);
-                QListWidget *list = new QListWidget(cont);
-                list->setMaximumHeight(90);
-                list->setSelectionMode(QAbstractItemView::ExtendedSelection);
-                QVBoxLayout *btns = new QVBoxLayout();
-                QPushButton *addBtn = new QPushButton("Add images...", cont);
-                QPushButton *remBtn = new QPushButton("Remove", cont);
-                btns->addWidget(addBtn);
-                btns->addWidget(remBtn);
-                btns->addStretch();
-                h->addWidget(list, 1);
-                h->addLayout(btns);
-
-                connect(addBtn, &QPushButton::clicked, this, [this, list](){
-                    QStringList files = QFileDialog::getOpenFileNames(this, "Select images", QString(),
-                        "Images (*.png *.jpg *.jpeg *.bmp *.gif);;All files (*)");
-                    files.removeAll("");
-                    if(files.isEmpty()) return;
-                    list->addItems(files);
-                    markDirty();
-                });
-                connect(remBtn, &QPushButton::clicked, this, [this, list](){
-                    qDeleteAll(list->selectedItems());
-                    markDirty();
-                });
-                w = list;
-                rowWidget = cont;
-            }
-            else if(f.type == "image")
-            {
-                QWidget *cont = new QWidget(page);
-                QHBoxLayout *h = new QHBoxLayout(cont);
-                h->setContentsMargins(0, 0, 0, 0);
-                QLineEdit *le = new QLineEdit(cont);
-                le->setPlaceholderText("image copied to figures/ on Generate JSON");
-                QPushButton *browse = new QPushButton("Browse...", cont);
-                h->addWidget(le, 1);
-                h->addWidget(browse);
-                connect(browse, &QPushButton::clicked, this, [this, le](){
-                    QString file = QFileDialog::getOpenFileName(this, "Select image", QString(),
-                        "Images (*.png *.jpg *.jpeg *.bmp *.gif);;All files (*)");
-                    if(file.isEmpty()) return;
-                    le->setText(file);
-                    markDirty();
-                });
-                w = le;
-                rowWidget = cont;
-            }
-            else
-            {
-                w = new QLineEdit(page);
-            }
-
-            if(f.source == "automatic")
-            {
-                if(QLineEdit *le = qobject_cast<QLineEdit*>(w)) le->setReadOnly(true);
-                else if(QPlainTextEdit *pe = qobject_cast<QPlainTextEdit*>(w)) pe->setReadOnly(true);
-                else w->setEnabled(false);
-            }
-
-            QString label = f.label;
-            if(!f.unit.isEmpty()) label += " [" + f.unit + "]";
-            if(f.required) label = "* " + label;
-
-            f.widget = w;
-            form->addRow(label, rowWidget ? rowWidget : w);
-        }
-
-        QScrollArea *scroll = new QScrollArea(this);
-        scroll->setWidgetResizable(true);
-        scroll->setWidget(page);
-        QString tabTitle = group;
-        tabTitle.replace("_", " ");
-        groupTabIndex[group] = tabs->addTab(scroll, tabTitle);
-    }
-
-    QWidget *filesPage = new QWidget();
-    QVBoxLayout *filesLayout = new QVBoxLayout(filesPage);
-    filesLayout->addWidget(new QLabel("The file manifest (paths, sizes, SHA-256) is generated automatically\n"
-                                      "when you create the JSON or zip the measurement.", filesPage));
-    filesLayout->addStretch();
-    tabs->addTab(filesPage, "Files");
-
-    QHBoxLayout *buttonLayout = new QHBoxLayout();
-    QPushButton *statsButton = new QPushButton("Compute measurement statistics", this);
-    QPushButton *jsonButton = new QPushButton("Generate JSON", this);
-    compressCombo = new QComboBox(this);
-    compressCombo->addItem("Fast (zip -1)", 1);
-    compressCombo->addItem("Normal (smaller)", 6);
-    compressCombo->addItem("Store (no compression)", 0);
-    compressCombo->setToolTip("Compression level for the measurement zip. Fast is ~3x quicker; install 7z for multi-core speedup.");
-    QPushButton *zipButton = new QPushButton("Zip measurement", this);
-    uploadButton = new QPushButton("Upload to server", this);
-    uploadButton->setEnabled(false);
-    publishCheck = new QCheckBox("Publish publicly", this);
-    QPushButton *closeButton = new QPushButton("Close", this);
-    buttonLayout->addWidget(statsButton);
-    buttonLayout->addStretch();
-    buttonLayout->addWidget(jsonButton);
-    buttonLayout->addWidget(compressCombo);
-    buttonLayout->addWidget(zipButton);
-    buttonLayout->addWidget(publishCheck);
-    buttonLayout->addWidget(uploadButton);
-    buttonLayout->addWidget(closeButton);
-    mainLayout->addLayout(buttonLayout);
-
-    QHBoxLayout *statusLayout = new QHBoxLayout();
-    statusLabel = new QLabel("Idle", this);
-    statusProgress = new QProgressBar(this);
-    statusProgress->setFixedWidth(220);
-    statusProgress->setRange(0, 100);
-    statusProgress->setValue(0);
-    cancelButton = new QPushButton("Cancel", this);
-    cancelButton->setEnabled(false);
-    statusLayout->addWidget(statusLabel, 1);
-    statusLayout->addWidget(statusProgress);
-    statusLayout->addWidget(cancelButton);
-    mainLayout->addLayout(statusLayout);
-
-    logEdit = new QPlainTextEdit(this);
-    logEdit->setReadOnly(true);
-    logEdit->setMaximumHeight(130);
-    logEdit->setPlaceholderText("Action log...");
-    mainLayout->addWidget(logEdit);
-
-    connect(cancelButton, &QPushButton::clicked, this, [this](){ cancelRequested = true; });
-    connect(cancelButton, &QPushButton::clicked, this, &PublishDatasetWnd::onUploadCancel);
-
-    connect(presetCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onPresetSelected(int)));
-    connect(presetSave, SIGNAL(clicked()), this, SLOT(onPresetSave()));
-    connect(presetDelete, SIGNAL(clicked()), this, SLOT(onPresetDelete()));
-    connect(statsButton, SIGNAL(clicked()), this, SLOT(onComputeStatistics()));
-    connect(jsonButton, SIGNAL(clicked()), this, SLOT(onGenerateJson()));
-    connect(zipButton, SIGNAL(clicked()), this, SLOT(onZipMeasurement()));
-    connect(uploadButton, SIGNAL(clicked()), this, SLOT(onUploadToServer()));
-    connect(closeButton, SIGNAL(clicked()), this, SLOT(accept()));
-
-    publish_field_t *acq = field("general", "acquisition_type");
-    if(acq != nullptr && acq->widget != nullptr)
-        connect(qobject_cast<QComboBox*>(acq->widget), SIGNAL(currentIndexChanged(int)), this, SLOT(onAcquisitionTypeChanged()));
-
-    publish_field_t *rate = field("measurement", "sampling_rate");
-    if(rate != nullptr && rate->widget != nullptr)
-        connect(qobject_cast<QLineEdit*>(rate->widget), SIGNAL(textChanged(QString)), this, SLOT(recomputeDuration()));
-}
-
-void PublishDatasetWnd::setStatus(const QString &text, int percent)
-{
-    statusLabel->setText(text);
-    if(percent == -1) statusProgress->setRange(0, 0);
-    else if(percent >= 0) { statusProgress->setRange(0, 100); statusProgress->setValue(percent); }
-    QApplication::processEvents();
-}
-
-bool PublishDatasetWnd::groupApplies(const QString &group) const
-{
-    QString type;
-    for(const publish_field_t &f : fields)
-        if(f.group == "general" && f.key == "acquisition_type" && f.widget != nullptr) type = prvWidgetText(f.widget);
-    if(type.isEmpty()) type = acquisitionType;
-
-    if(group == "battery" || group == "battery_measurement") return type == "battery";
-    if(group == "consumption" || group == "consumption_measurement") return type == "consumption";
-    return true;
-}
-
-void PublishDatasetWnd::updateGroupVisibility()
-{
-    for(auto it = groupTabIndex.constBegin(); it != groupTabIndex.constEnd(); ++it)
-        tabs->setTabVisible(it.value(), groupApplies(it.key()));
-}
-
-void PublishDatasetWnd::onAcquisitionTypeChanged()
-{
-    updateGroupVisibility();
+    add("consumption_measurement", "measurement_type", "Measurement type", "enum", "user", true,
+        QStringList() << "energy_profiling" << "benchmark" << "sleep_current" << "transient_analysis" << "other");
+    add("consumption_measurement", "workload_type", "Workload type", "enum", "user", false,
+        QStringList() << "periodic" << "continuous" << "event_driven");
+    add("consumption_measurement", "operating_period", "Operating period", "number", "automatic_or_user", false, QStringList(), "s");
+    add("consumption_measurement", "duty_cycle", "Duty cycle", "number", "automatic_or_user", false, QStringList(), "%");
+    add("consumption_measurement", "number_of_operating_cycles", "Operating cycles", "int", "automatic_or_user", false);
+    add("consumption_measurement", "payload_size", "Payload size", "int", "user", false, QStringList(), "bytes");
 }
 
 publish_field_t* PublishDatasetWnd::field(const QString &group, const QString &key)
@@ -606,41 +312,114 @@ publish_field_t* PublishDatasetWnd::field(const QString &group, const QString &k
     return nullptr;
 }
 
+QString PublishDatasetWnd::fieldValueConst(const QString &group, const QString &key) const
+{
+    for(const publish_field_t &f : fields)
+        if(f.group == group && f.key == key) return f.value;
+    return QString();
+}
+
+void PublishDatasetWnd::setValue(const QString &group, const QString &key, const QString &value)
+{
+    publish_field_t *f = field(group, key);
+    if(f) f->value = value;
+}
+
 void PublishDatasetWnd::setFieldValue(const QString &group, const QString &key, const QString &value)
 {
     publish_field_t *f = field(group, key);
-    if(f == nullptr || f->widget == nullptr) return;
-    prvSetWidgetText(f->widget, value);
+    if(f == nullptr || f->value == value) return;
+    f->value = value;
+    markDirty();
+    if(key == "sampling_rate") { recomputeDuration(); emit fieldsChanged(); }
+    if(key == "acquisition_type") emit fieldsChanged();
 }
 
-QString PublishDatasetWnd::fieldText(const QString &group, const QString &key) const
+QVariantList PublishDatasetWnd::fieldList() const
 {
+    QVariantList list;
     for(const publish_field_t &f : fields)
-        if(f.group == group && f.key == key && f.widget != nullptr) return prvWidgetText(f.widget);
-    return QString();
+    {
+        QVariantMap m;
+        m["group"] = f.group;
+        m["key"] = f.key;
+        m["label"] = f.label + (f.unit.isEmpty() ? QString() : (" [" + f.unit + "]"));
+        m["type"] = f.type;
+        m["source"] = f.source;
+        m["required"] = f.required;
+        m["allowed"] = QVariant(f.allowed);
+        m["value"] = f.value;
+        m["applies"] = groupApplies(f.group);
+        list.append(m);
+    }
+    return list;
+}
+
+bool PublishDatasetWnd::groupApplies(const QString &group) const
+{
+    QString type = fieldValueConst("general", "acquisition_type");
+    if(group == "battery" || group == "battery_measurement") return type == "battery";
+    if(group == "consumption" || group == "consumption_measurement") return type == "consumption";
+    return true;
+}
+
+void PublishDatasetWnd::recomputeDuration()
+{
+    double rate = fieldValueConst("measurement", "sampling_rate").toDouble();
+    long long n = fieldValueConst("measurement", "number_of_samples").toLongLong();
+    if(rate > 0 && n > 0)
+        setValue("measurement", "duration", QString::number((double)n / rate, 'f', 3));
+}
+
+void PublishDatasetWnd::markDirty()
+{
+    dirty = true;
+    if(!lastZipPath.isEmpty())
+    {
+        QFile::remove(lastZipPath);
+        lastZipPath.clear();
+        emit uploadEnabledChanged();
+        setStatus("Data changed — old archive removed. Regenerate the zip before upload.", 0);
+    }
+}
+
+void PublishDatasetWnd::setStatus(const QString &text, int percent)
+{
+    m_status = text;
+    if(percent != -2) m_progress = percent;
+    emit statusChanged();
+    QApplication::processEvents();
+}
+
+void PublishDatasetWnd::logLine(const QString &text)
+{
+    m_log += "[" + QTime::currentTime().toString("HH:mm:ss") + "] " + text + "\n";
+    m_status = text;
+    emit logChanged();
+    emit statusChanged();
+    QApplication::processEvents();
 }
 
 void PublishDatasetWnd::autofill()
 {
-    setFieldValue("general", "acquisition_type", acquisitionType);
-    setFieldValue("general", "data_type", "raw_measurement");
-    setFieldValue("general", "schema_version", PUBLISH_SCHEMA_VERSION);
+    setValue("general", "data_type", "raw_measurement");
+    setValue("general", "schema_version", PUBLISH_SCHEMA_VERSION);
 
     QString dirVer = summaryValue(summary, "Directory structure version");
-    setFieldValue("general", "directory_structure_version", dirVer.isEmpty() ? QString("1") : dirVer);
+    setValue("general", "directory_structure_version", dirVer.isEmpty() ? QString("1") : dirVer);
 
-    QString iso = summaryValue(summary, "Acquisition start ISO");
-    setFieldValue("measurement", "measurement_date", iso);
-    setFieldValue("measurement", "acquisition_platform", summaryValue(summary, "Acquisition platform").isEmpty() ? QString("EPP") : summaryValue(summary, "Acquisition platform"));
-    setFieldValue("measurement", "firmware_version", summaryValue(summary, "Firmware version"));
+    setValue("measurement", "measurement_date", summaryValue(summary, "Acquisition start ISO"));
+    QString plat = summaryValue(summary, "Acquisition platform");
+    setValue("measurement", "acquisition_platform", plat.isEmpty() ? QString("EPP") : plat);
+    setValue("measurement", "firmware_version", summaryValue(summary, "Firmware version"));
     QString sw = summaryValue(summary, "OpenEPT version");
-    setFieldValue("measurement", "software_version", sw.isEmpty() ? QString(APP_VERSION) : sw);
-    setFieldValue("measurement", "sampling_rate", summaryValue(summary, "Sampling rate [Hz]"));
-    setFieldValue("measurement", "sampling_mode", "fixed");
-    setFieldValue("measurement", "available_channels", "voltage, current");
+    setValue("measurement", "software_version", sw.isEmpty() ? QString(APP_VERSION) : sw);
+    setValue("measurement", "sampling_rate", summaryValue(summary, "Sampling rate [Hz]"));
+    setValue("measurement", "sampling_mode", "fixed");
+    setValue("measurement", "available_channels", "voltage, current");
 
     QString epEnabled = summaryValue(summary, "EP Enabled");
-    if(!epEnabled.isEmpty()) setFieldValue("measurement", "energy_points_enabled", epEnabled == "1" ? "true" : "false");
+    if(!epEnabled.isEmpty()) setValue("measurement", "energy_points_enabled", epEnabled == "1" ? "true" : "false");
 
     long epCount = 0;
     {
@@ -650,7 +429,6 @@ void PublishDatasetWnd::autofill()
         if(cyclesDir.exists())
             for(const QFileInfo &fi : cyclesDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
                 if(QFile::exists(fi.absoluteFilePath() + "/ep.csv")) epFiles << fi.absoluteFilePath() + "/ep.csv";
-
         for(const QString &path : epFiles)
         {
             QFile f(path);
@@ -667,35 +445,62 @@ void PublishDatasetWnd::autofill()
             f.close();
         }
     }
-    setFieldValue("measurement", "energy_points_count", QString::number(epCount));
-    setFieldValue("measurement", "energy_points_available", epCount > 0 ? "true" : "false");
+    setValue("measurement", "energy_points_count", QString::number(epCount));
+    setValue("measurement", "energy_points_available", epCount > 0 ? "true" : "false");
 
-    setFieldValue("measurement_summary", "current_sign_convention", "discharge_positive");
+    setValue("measurement_summary", "current_sign_convention", "discharge_positive");
 
+    QString capMah = summaryValue(summary, "Battery capacity [mAh]");
+    if(!capMah.isEmpty())
+        setValue("battery", "nominal_capacity", QString::number(capMah.toDouble() / 1000.0, 'f', 6));
+
+    QDir cyclesDir(measurementDir + "/Cycles");
+    if(cyclesDir.exists())
     {
-        QString capMah = summaryValue(summary, "Battery capacity [mAh]");
-        if(!capMah.isEmpty())
-            setFieldValue("battery", "nominal_capacity", QString::number(capMah.toDouble() / 1000.0, 'f', 6));
-
-        QDir cyclesDir(measurementDir + "/Cycles");
-        if(cyclesDir.exists())
-        {
-            int n = cyclesDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot).size();
-            setFieldValue("battery_measurement", "number_of_cycles", QString::number(n));
-            setFieldValue("battery_measurement", "measurement_type", "cycling");
-        }
-        else
-        {
-            setFieldValue("battery_measurement", "measurement_type", "characterization");
-        }
-
-        QString chg = summaryValue(summary, "Cycle 1 charge current [mA]");
-        if(!chg.isEmpty())
-            setFieldValue("battery_measurement", "charge_current", QString::number(chg.toDouble() / 1000.0, 'f', 6));
+        int n = cyclesDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot).size();
+        setValue("battery_measurement", "number_of_cycles", QString::number(n));
+        setValue("battery_measurement", "measurement_type", "cycling");
     }
+    else setValue("battery_measurement", "measurement_type", "characterization");
+
+    QString chg = summaryValue(summary, "Cycle 1 charge current [mA]");
+    if(!chg.isEmpty())
+        setValue("battery_measurement", "charge_current", QString::number(chg.toDouble() / 1000.0, 'f', 6));
 
     QString author = QString(qgetenv("USER"));
-    if(!author.isEmpty()) setFieldValue("general", "author", author);
+    if(!author.isEmpty()) setValue("general", "author", author);
+}
+
+bool PublishDatasetWnd::loadExistingJson()
+{
+    QFile f(measurementDir + "/" + PUBLISH_METADATA_FILE);
+    if(!f.open(QIODevice::ReadOnly)) return false;
+    QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    f.close();
+    if(root.isEmpty()) return false;
+
+    for(publish_field_t &fld : fields)
+    {
+        if(!root.contains(fld.group)) continue;
+        QJsonObject g = root.value(fld.group).toObject();
+        if(!g.contains(fld.key)) continue;
+        QJsonValue v = g.value(fld.key);
+
+        QString text;
+        if(v.isBool()) text = v.toBool() ? "true" : "false";
+        else if(v.isDouble())
+            text = (fld.type == "int") ? QString::number((long long)v.toDouble())
+                                       : QString::number(v.toDouble(), 'g', 10);
+        else if(v.isArray())
+        {
+            QStringList parts;
+            for(const QJsonValue &e : v.toArray()) parts << e.toString();
+            text = parts.join(", ");
+        }
+        else text = v.toString();
+        fld.value = text;
+    }
+    return true;
 }
 
 QStringList PublishDatasetWnd::sampleFiles() const
@@ -718,55 +523,34 @@ long long PublishDatasetWnd::countSamples()
     QStringList vcFiles = sampleFiles();
     if(vcFiles.isEmpty()) return -1;
 
-    QProgressDialog progress("Counting samples...", "Cancel", 0, vcFiles.size(), this);
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(0);
-
+    cancelRequested = false;
     long long total = 0;
     for(int fi = 0; fi < vcFiles.size(); fi++)
     {
-        progress.setValue(fi);
-        QApplication::processEvents();
-        if(progress.wasCanceled()) return -1;
-
+        setStatus(QString("Counting samples (%1/%2)...").arg(fi + 1).arg(vcFiles.size()),
+                  (int)(fi * 100 / qMax(1, vcFiles.size())));
+        if(cancelRequested) return -1;
         QFile f(vcFiles[fi]);
         if(!f.open(QIODevice::ReadOnly)) continue;
         long long lines = 0;
-        while(!f.atEnd())
-        {
-            QByteArray block = f.read(1 << 20);
-            lines += block.count('\n');
-        }
+        while(!f.atEnd()) lines += f.read(1 << 20).count('\n');
         if(lines >= 2) lines -= 2;
         total += lines;
         f.close();
     }
-    progress.setValue(vcFiles.size());
+    setStatus("Idle", 0);
     return total;
 }
 
-void PublishDatasetWnd::recomputeDuration()
-{
-    double rate = fieldText("measurement", "sampling_rate").toDouble();
-    long long n = fieldText("measurement", "number_of_samples").toLongLong();
-    if(rate > 0 && n > 0)
-        setFieldValue("measurement", "duration", QString::number((double)n / rate, 'f', 3));
-}
-
-void PublishDatasetWnd::onComputeStatistics()
+void PublishDatasetWnd::computeStatistics()
 {
     QStringList vcFiles = sampleFiles();
-    if(vcFiles.isEmpty())
-    {
-        QMessageBox::warning(this, "Statistics", "No vc.csv sample files found.");
-        return;
-    }
+    if(vcFiles.isEmpty()) { emit message("Statistics", "No vc.csv sample files found.", true); return; }
 
     double samplingPeriodMs = summaryValue(summary, "Sampling period [ms]").toDouble();
+    cancelRequested = false;
 
-    QProgressDialog progress("Computing statistics...", "Cancel", 0, vcFiles.size(), this);
-    progress.setWindowModality(Qt::WindowModal);
-    progress.setMinimumDuration(0);
+    logLine(QString("Computing statistics over %1 sample file(s)...").arg(vcFiles.size()));
 
     long long count = 0;
     double sumI = 0, sumI2 = 0, minI = 1e18, maxI = -1e18;
@@ -775,18 +559,17 @@ void PublishDatasetWnd::onComputeStatistics()
 
     for(int fi = 0; fi < vcFiles.size(); fi++)
     {
-        progress.setValue(fi);
-        progress.setLabelText(QString("Computing statistics (%1/%2)...").arg(fi + 1).arg(vcFiles.size()));
-        QApplication::processEvents();
-        if(progress.wasCanceled()) return;
+        setStatus(QString("Computing statistics (%1/%2)...").arg(fi + 1).arg(vcFiles.size()),
+                  (int)(fi * 100 / qMax(1, vcFiles.size())));
+        if(cancelRequested) { setStatus("Statistics canceled.", 0); return; }
 
+        logLine(QString("  file %1/%2: %3").arg(fi + 1).arg(vcFiles.size()).arg(QFileInfo(vcFiles[fi]).absoluteDir().dirName() + "/vc.csv"));
         QFile f(vcFiles[fi]);
         if(!f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
         QTextStream in(&f);
         while(!in.atEnd())
         {
-            QString line = in.readLine();
-            QStringList parts = line.split(",");
+            QStringList parts = in.readLine().split(",");
             if(parts.size() < 4) continue;
             bool okV = false, okI = false;
             double v = parts[0].toDouble(&okV);
@@ -794,65 +577,52 @@ void PublishDatasetWnd::onComputeStatistics()
             if(!okV || !okI) continue;
             double iA = iMa / 1000.0;
             double p = v * iA;
-
             count++;
-            sumI += iA; sumI2 += iA * iA;
-            if(iA < minI) minI = iA;
-            if(iA > maxI) maxI = iA;
-            sumV += v; sumV2 += v * v;
-            if(v < minV) minV = v;
-            if(v > maxV) maxV = v;
-            sumP += p;
-            sumPForEnergy += p;
-            if(p > peakP) peakP = p;
+            sumI += iA; sumI2 += iA * iA; if(iA < minI) minI = iA; if(iA > maxI) maxI = iA;
+            sumV += v; sumV2 += v * v; if(v < minV) minV = v; if(v > maxV) maxV = v;
+            sumP += p; sumPForEnergy += p; if(p > peakP) peakP = p;
         }
         f.close();
-    }
-    progress.setValue(vcFiles.size());
-
-    if(count == 0)
-    {
-        QMessageBox::warning(this, "Statistics", "No valid samples parsed.");
-        return;
+        QApplication::processEvents();
     }
 
-    double avgI = sumI / count;
-    double avgV = sumV / count;
+    if(count == 0) { emit message("Statistics", "No valid samples parsed.", true); return; }
+
+    double avgI = sumI / count, avgV = sumV / count;
     double rmsI = qSqrt(sumI2 / count);
     double stdI = qSqrt(qMax(0.0, sumI2 / count - avgI * avgI));
     double avgP = sumP / count;
 
-    setFieldValue("measurement", "number_of_samples", QString::number(count));
-    setFieldValue("measurement_summary", "average_current", QString::number(avgI, 'g', 8));
-    setFieldValue("measurement_summary", "minimum_current", QString::number(minI, 'g', 8));
-    setFieldValue("measurement_summary", "maximum_current", QString::number(maxI, 'g', 8));
-    setFieldValue("measurement_summary", "rms_current", QString::number(rmsI, 'g', 8));
-    setFieldValue("measurement_summary", "current_std", QString::number(stdI, 'g', 8));
-    setFieldValue("measurement_summary", "average_voltage", QString::number(avgV, 'g', 8));
-    setFieldValue("measurement_summary", "minimum_voltage", QString::number(minV, 'g', 8));
-    setFieldValue("measurement_summary", "maximum_voltage", QString::number(maxV, 'g', 8));
-    setFieldValue("measurement_summary", "average_power", QString::number(avgP, 'g', 8));
-    setFieldValue("measurement_summary", "peak_power", QString::number(peakP, 'g', 8));
+    setValue("measurement", "number_of_samples", QString::number(count));
+    setValue("measurement_summary", "average_current", QString::number(avgI, 'g', 8));
+    setValue("measurement_summary", "minimum_current", QString::number(minI, 'g', 8));
+    setValue("measurement_summary", "maximum_current", QString::number(maxI, 'g', 8));
+    setValue("measurement_summary", "rms_current", QString::number(rmsI, 'g', 8));
+    setValue("measurement_summary", "current_std", QString::number(stdI, 'g', 8));
+    setValue("measurement_summary", "average_voltage", QString::number(avgV, 'g', 8));
+    setValue("measurement_summary", "minimum_voltage", QString::number(minV, 'g', 8));
+    setValue("measurement_summary", "maximum_voltage", QString::number(maxV, 'g', 8));
+    setValue("measurement_summary", "average_power", QString::number(avgP, 'g', 8));
+    setValue("measurement_summary", "peak_power", QString::number(peakP, 'g', 8));
 
     if(samplingPeriodMs > 0)
     {
         double dtS = samplingPeriodMs / 1000.0;
-        double durationS = count * dtS;
-        double chargeAh = sumI * dtS / 3600.0;
-        double energyJ = sumPForEnergy * dtS;
-        setFieldValue("measurement", "duration", QString::number(durationS, 'f', 3));
-        setFieldValue("measurement_summary", "total_charge", QString::number(chargeAh, 'g', 8));
-        setFieldValue("measurement_summary", "total_energy", QString::number(energyJ, 'g', 8));
+        setValue("measurement", "duration", QString::number(count * dtS, 'f', 3));
+        setValue("measurement_summary", "total_charge", QString::number(sumI * dtS / 3600.0, 'g', 8));
+        setValue("measurement_summary", "total_energy", QString::number(sumPForEnergy * dtS, 'g', 8));
     }
-    else
-    {
-        recomputeDuration();
-        QMessageBox::information(this, "Statistics",
-                                "Samples and sample-based statistics computed.\n"
-                                "Total charge and total energy need the sampling period\n"
-                                "(absent in this legacy OpenEPT.txt); duration is derived from the\n"
-                                "sampling rate if you enter it.");
-    }
+    else recomputeDuration();
+
+    logLine(QString("Statistics done: %1 samples, avg I=%2 A, avg V=%3 V%4")
+            .arg(count).arg(avgI, 0, 'g', 4).arg(avgV, 0, 'g', 4)
+            .arg(samplingPeriodMs > 0 ? QString(", duration=%1 s").arg(count * samplingPeriodMs / 1000.0, 0, 'f', 1) : QString()));
+    setStatus("Statistics computed.", 100);
+    emit fieldsChanged();
+    if(samplingPeriodMs <= 0)
+        emit message("Statistics", "Sample-based statistics computed. Duration/charge/energy need the "
+                     "sampling period (absent in this legacy OpenEPT.txt); duration is derived from the "
+                     "sampling rate if you enter it.", false);
 }
 
 QString PublishDatasetWnd::fileRole(const QString &relPath) const
@@ -877,8 +647,7 @@ QJsonObject PublishDatasetWnd::buildFilesManifest(qint64 *totalSize, bool comput
     while(it.hasNext()) paths << it.next();
     paths.sort();
 
-    cancelRequested = false;
-    cancelButton->setEnabled(computeHashes);
+    if(computeHashes) logLine(QString("Building file manifest + SHA-256 for %1 files...").arg(paths.size()));
 
     for(int i = 0; i < paths.size(); i++)
     {
@@ -889,6 +658,7 @@ QJsonObject PublishDatasetWnd::buildFilesManifest(qint64 *totalSize, bool comput
         if(fi.suffix().toLower() == "zip") continue;
 
         QString rel = root.relativeFilePath(paths[i]);
+        if(cycleFileExcluded(rel)) continue;
         QJsonObject item;
         item["path"] = rel;
         item["role"] = fileRole(rel);
@@ -913,10 +683,10 @@ QJsonObject PublishDatasetWnd::buildFilesManifest(qint64 *totalSize, bool comput
                 item["sha256"] = QString(hash.result().toHex());
                 f.close();
             }
+            logLine(QString("  %1  (%2 MB)").arg(rel).arg(fi.size() / (1024.0 * 1024.0), 0, 'f', 2));
         }
         items.append(item);
     }
-    cancelButton->setEnabled(false);
 
     filesObj["items"] = items;
     filesObj["total_size"] = (double)total;
@@ -928,6 +698,7 @@ QString PublishDatasetWnd::copyImageToFigures(const QString &src)
 {
     QString s = src.trimmed();
     if(s.isEmpty()) return QString();
+    if(s.startsWith("file://")) s = QUrl(s).toLocalFile();
 
     QFileInfo fi(s);
     if(fi.isRelative()) return s;
@@ -936,7 +707,6 @@ QString PublishDatasetWnd::copyImageToFigures(const QString &src)
     QDir().mkpath(measurementDir + "/figures");
     QString dest = "figures/" + fi.fileName();
     QString destAbs = measurementDir + "/" + dest;
-
     if(QFileInfo(destAbs).absoluteFilePath() != fi.absoluteFilePath())
     {
         if(QFile::exists(destAbs)) QFile::remove(destAbs);
@@ -952,9 +722,8 @@ QJsonObject PublishDatasetWnd::collectMetadata(bool *ok, QStringList *missingReq
 
     for(const publish_field_t &f : fields)
     {
-        if(f.widget == nullptr) continue;
         if(!groupApplies(f.group)) continue;
-        QString text = prvWidgetText(f.widget);
+        QString text = f.value.trimmed();
 
         if(text.isEmpty())
         {
@@ -1002,12 +771,13 @@ QJsonObject PublishDatasetWnd::collectMetadata(bool *ok, QStringList *missingReq
         {
             QJsonArray cycles;
             QFileInfoList cycleDirs = cyclesDir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-            int index = 1;
             QDir root2(measurementDir);
             for(const QFileInfo &cd : cycleDirs)
             {
+                if(!m_allCycles.isEmpty() && !m_selectedCycles.contains(cd.fileName())) continue;
                 QJsonObject cyc;
-                cyc["cycle_index"] = index++;
+                QRegularExpression re("(\\d+)");
+                cyc["cycle_index"] = re.match(cd.fileName()).captured(1).toInt();
                 QJsonArray cfiles;
                 for(const QFileInfo &cf : QDir(cd.absoluteFilePath()).entryInfoList(QDir::Files))
                     cfiles.append(root2.relativeFilePath(cf.absoluteFilePath()));
@@ -1029,44 +799,46 @@ QJsonObject PublishDatasetWnd::collectMetadata(bool *ok, QStringList *missingReq
     return root;
 }
 
-void PublishDatasetWnd::onGenerateJson()
+void PublishDatasetWnd::generateJson()
 {
+    logLine("Generating metadata.json (collecting fields, copying figures)...");
     bool ok = false;
     QStringList missing;
     QJsonObject meta = collectMetadata(&ok, &missing);
+    if(!missing.isEmpty()) logLine(QString("Warning: %1 required field(s) empty.").arg(missing.size()));
 
     if(!missing.isEmpty())
-    {
-        QMessageBox::StandardButton r = QMessageBox::question(this, "Missing required fields",
-            "The following required fields are empty:\n\n" + missing.join("\n") +
-            "\n\nGenerate JSON anyway?", QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if(r != QMessageBox::Yes) return;
-    }
+        emit message("Missing required fields",
+                     "These required fields are empty (JSON generated anyway):\n\n" + missing.join("\n"), false);
 
     setStatus("Generating JSON: building file manifest (SHA-256)...", -1);
+    cancelRequested = false;
     qint64 total = 0;
     meta.insert("files", buildFilesManifest(&total, true));
 
-    setStatus("Generating JSON: writing " + QString(PUBLISH_METADATA_FILE) + "...", 100);
+    setStatus("Generating JSON: writing metadata.json...", 100);
     QJsonDocument doc(meta);
     QFile out(measurementDir + "/" + PUBLISH_METADATA_FILE);
     if(!out.open(QIODevice::WriteOnly | QIODevice::Text))
     {
         setStatus("Generate JSON failed.", 0);
-        QMessageBox::critical(this, "Generate JSON", "Unable to write " + QString(PUBLISH_METADATA_FILE));
+        emit message("Generate JSON", "Unable to write metadata.json", true);
         return;
     }
-    out.write(doc.toJson(QJsonDocument::Indented));
+    QByteArray json = doc.toJson(QJsonDocument::Indented);
+    out.write(json);
     out.close();
 
-    setStatus(QString(PUBLISH_METADATA_FILE) + " written.", 100);
-    QMessageBox::information(this, "Generate JSON",
-                            QString(PUBLISH_METADATA_FILE) + " written to the measurement directory.");
+    logLine(QString("metadata.json written (%1 KB), manifest total %2 MB.")
+            .arg(json.size() / 1024.0, 0, 'f', 1).arg(total / (1024.0 * 1024.0), 0, 'f', 1));
+    setStatus("metadata.json written.", 100);
+    emit fieldsChanged();
+    emit message("Generate JSON", "metadata.json written to the measurement directory.", false);
 }
 
-void PublishDatasetWnd::onZipMeasurement()
+void PublishDatasetWnd::zipMeasurement()
 {
-    onGenerateJson();
+    generateJson();
     if(!QFile::exists(measurementDir + "/" + PUBLISH_METADATA_FILE)) return;
 
     QFileInfo dirInfo(measurementDir);
@@ -1081,75 +853,78 @@ void PublishDatasetWnd::onZipMeasurement()
 
     int totalFiles = 0;
     {
+        QDir root(measurementDir);
+        QStringList big;
         QDirIterator cit(measurementDir, QDir::Files, QDirIterator::Subdirectories);
-        while(cit.hasNext()) { cit.next(); if(QFileInfo(cit.filePath()).suffix().toLower() != "zip") totalFiles++; }
+        while(cit.hasNext())
+        {
+            cit.next();
+            QFileInfo fi(cit.fileInfo());
+            if(fi.suffix().toLower() == "zip") continue;
+            if(cycleFileExcluded(root.relativeFilePath(fi.absoluteFilePath()))) continue;
+            totalFiles++;
+            if(fi.size() >= 4000000000LL)
+                big << QString("%1 (%2 GB)").arg(fi.fileName()).arg(fi.size() / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+        }
+        if(!big.isEmpty())
+            emit message("Large file (ZIP64)",
+                         "These files are 4 GB or larger:\n\n" + big.join("\n") +
+                         "\n\nA standard ZIP needs ZIP64 for a 4 GB+ file, which the server rejects on upload. "
+                         "The archive is still created for local use; upload will fail until the server supports "
+                         "ZIP64 (or per-cycle files stay under 4 GB).", true);
     }
     if(totalFiles < 1) totalFiles = 1;
 
-    {
-        QStringList big;
-        QDirIterator bit(measurementDir, QDir::Files, QDirIterator::Subdirectories);
-        while(bit.hasNext())
-        {
-            bit.next();
-            QFileInfo fi(bit.filePath());
-            if(fi.suffix().toLower() == "zip") continue;
-            if(fi.size() >= 4000000000LL)
-                big << QString("%1  (%2 GB)").arg(fi.fileName()).arg(fi.size() / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
-        }
-        if(!big.isEmpty())
-        {
-            QMessageBox::StandardButton r = QMessageBox::warning(this, "Large file (ZIP64)",
-                "These files are 4 GB or larger:\n\n" + big.join("\n") +
-                "\n\nA standard ZIP cannot store a 4 GB+ file without ZIP64, which the server "
-                "rejects on upload. The archive will still be created for local use, but the upload "
-                "will fail until the server supports ZIP64 (or the per-cycle files are kept under 4 GB).\n\n"
-                "Create the zip anyway?",
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-            if(r != QMessageBox::Yes)
-            {
-                cancelButton->setEnabled(false);
-                setStatus("Zip canceled (file 4 GB or larger).", 0);
-                return;
-            }
-        }
-    }
-
-    int level = compressCombo->currentData().toInt();
-
     setStatus("Zipping measurement into " + zipName + "...", 0);
     cancelRequested = false;
-    cancelButton->setEnabled(true);
+
+    QStringList excludedCycles;
+    for(const QString &c : m_allCycles)
+        if(!m_selectedCycles.contains(c)) excludedCycles << c;
 
     QProcess zip;
     zip.setWorkingDirectory(parent);
     bool usingSeven = false;
-#ifdef Q_OS_WIN
-    QString wlevel = (level == 0) ? "NoCompression" : (level <= 1 ? "Fastest" : "Optimal");
-    zip.start("powershell", QStringList() << "-NoProfile" << "-Command"
-              << QString("Compress-Archive -Path '%1' -DestinationPath '%2' -CompressionLevel %3 -Force").arg(folder, tmpZip, wlevel));
-#else
+
     QString sevenZip = QStandardPaths::findExecutable("7z");
     if(sevenZip.isEmpty()) sevenZip = QStandardPaths::findExecutable("7za");
     if(sevenZip.isEmpty()) sevenZip = QStandardPaths::findExecutable("7zr");
+
     if(!sevenZip.isEmpty())
     {
         usingSeven = true;
-        zip.start(sevenZip, QStringList() << "a" << "-tzip" << "-mmt=on"
-                  << QString("-mx=%1").arg(level) << "-bsp1" << "-bd" << tmpZip << folder);
+        QStringList args;
+        args << "a" << "-tzip" << "-mmt=on" << QString("-mx=%1").arg(compressionLevel) << "-bsp1" << "-bd";
+        for(const QString &c : excludedCycles) args << ("-xr!" + folder + "/Cycles/" + c);
+        args << tmpZip << folder;
+        zip.start(sevenZip, args);
     }
     else
     {
-        zip.start("zip", QStringList() << "-r" << QString("-%1").arg(level) << tmpZip << folder);
-    }
+#ifdef Q_OS_WIN
+        if(!excludedCycles.isEmpty())
+            emit message("Cycle selection", "Windows PowerShell archiving cannot exclude cycles — install 7-Zip "
+                         "(7z on PATH) to leave out deselected cycles. Zipping all cycles for now.", false);
+        QString wlevel = (compressionLevel == 0) ? "NoCompression" : (compressionLevel <= 1 ? "Fastest" : "Optimal");
+        QString ps = QString("Compress-Archive -Path '%1' -DestinationPath '%2' -CompressionLevel %3 -Force").arg(folder, tmpZip, wlevel);
+        zip.start("powershell", QStringList() << "-NoProfile" << "-Command" << ps);
+#else
+        QStringList args;
+        args << "-r" << QString("-%1").arg(compressionLevel) << tmpZip << folder;
+        if(!excludedCycles.isEmpty())
+        {
+            args << "-x";
+            for(const QString &c : excludedCycles) args << (folder + "/Cycles/" + c + "/*");
+        }
+        zip.start("zip", args);
 #endif
-    bool started = zip.waitForStarted(5000);
-    if(!started)
+    }
+    logLine(QString("Zipping %1 (%2 files) with %3, level %4...")
+            .arg(folder).arg(totalFiles).arg(usingSeven ? "7z (multi-threaded)" : "zip").arg(compressionLevel));
+    if(!zip.waitForStarted(5000))
     {
-        cancelButton->setEnabled(false);
         setStatus("Zip failed to start.", 0);
-        QMessageBox::critical(this, "Zip measurement",
-                              "Unable to start the zip tool. Ensure 'zip' (Linux) or PowerShell (Windows) is available.");
+        emit message("Zip measurement", "Unable to start the zip tool ('zip' / 7z on Linux, PowerShell on Windows).", true);
         return;
     }
 
@@ -1166,8 +941,8 @@ void PublishDatasetWnd::onZipMeasurement()
         if(usingSeven)
         {
             QRegularExpression re("(\\d+)%");
-            QRegularExpressionMatchIterator it = re.globalMatch(QString::fromUtf8(outBuf));
-            while(it.hasNext()) sevenPct = it.next().captured(1).toInt();
+            QRegularExpressionMatchIterator mit = re.globalMatch(QString::fromUtf8(outBuf));
+            while(mit.hasNext()) sevenPct = mit.next().captured(1).toInt();
             if(outBuf.size() > 256) outBuf = outBuf.right(256);
         }
         else
@@ -1191,15 +966,11 @@ void PublishDatasetWnd::onZipMeasurement()
 
         qint64 tmpSize = QFileInfo(tmpZip).size();
         if(usingSeven)
-            setStatus(QString("Zipping (7z multi-threaded): %1%% — %2 MB written")
-                      .arg(sevenPct).arg(tmpSize / (1024 * 1024)), sevenPct);
+            setStatus(QString("Zipping (7z multi-threaded): %1% — %2 MB written").arg(sevenPct).arg(tmpSize / (1024 * 1024)), sevenPct);
         else
-            setStatus(QString("Zipping (%1/%2): %3 — %4 MB written")
-                      .arg(filesDone).arg(totalFiles).arg(lastName).arg(tmpSize / (1024 * 1024)),
+            setStatus(QString("Zipping (%1/%2): %3 — %4 MB written").arg(filesDone).arg(totalFiles).arg(lastName).arg(tmpSize / (1024 * 1024)),
                       qMin(100, filesDone * 100 / totalFiles));
-        QApplication::processEvents();
     }
-    cancelButton->setEnabled(false);
 
     if(cancelRequested)
     {
@@ -1208,12 +979,10 @@ void PublishDatasetWnd::onZipMeasurement()
         setStatus("Zip canceled.", 0);
         return;
     }
-
     if(zip.exitStatus() != QProcess::NormalExit || zip.exitCode() != 0)
     {
         setStatus("Zip failed.", 0);
-        QMessageBox::critical(this, "Zip measurement",
-                              "Zip tool failed:\n" + QString(zip.readAllStandardError()));
+        emit message("Zip measurement", "Zip tool failed:\n" + QString(zip.readAllStandardError()), true);
         return;
     }
 
@@ -1223,7 +992,7 @@ void PublishDatasetWnd::onZipMeasurement()
         if(!QFile::copy(tmpZip, zipPath))
         {
             setStatus("Zip move failed.", 0);
-            QMessageBox::critical(this, "Zip measurement", "Unable to place the archive into the measurement directory.");
+            emit message("Zip measurement", "Unable to place the archive into the measurement directory.", true);
             return;
         }
         QFile::remove(tmpZip);
@@ -1231,16 +1000,10 @@ void PublishDatasetWnd::onZipMeasurement()
 
     lastZipPath = zipPath;
     dirty = false;
-    uploadButton->setEnabled(true);
+    emit uploadEnabledChanged();
+    logLine(QString("Archive created: %1 (%2 MB).").arg(zipName).arg(QFileInfo(zipPath).size() / (1024.0 * 1024.0), 0, 'f', 1));
     setStatus("Dataset packaged: " + zipName, 100);
-    QMessageBox::information(this, "Zip measurement", "Dataset packaged:\n" + zipPath);
-}
-
-void PublishDatasetWnd::logLine(const QString &text)
-{
-    logEdit->appendPlainText("[" + QTime::currentTime().toString("HH:mm:ss") + "] " + text);
-    statusLabel->setText(text);
-    QApplication::processEvents();
+    emit message("Zip measurement", "Dataset packaged:\n" + zipPath, false);
 }
 
 QString PublishDatasetWnd::replyError(QNetworkReply *reply, int status, const QByteArray &raw)
@@ -1251,44 +1014,35 @@ QString PublishDatasetWnd::replyError(QNetworkReply *reply, int status, const QB
     return reply->errorString();
 }
 
-void PublishDatasetWnd::uploadCleanup(bool success, const QString &message)
+void PublishDatasetWnd::uploadCleanup(bool success, const QString &msg)
 {
-    cancelButton->setEnabled(false);
     if(upFile != nullptr) { upFile->close(); upFile->deleteLater(); upFile = nullptr; }
     upData.clear();
     currentReply = nullptr;
     if(netMgr != nullptr) { netMgr->deleteLater(); netMgr = nullptr; }
-    uploadButton->setEnabled(!lastZipPath.isEmpty());
+    emit uploadEnabledChanged();
 
-    logLine(message);
-    setStatus(message, success ? 100 : 0);
-    if(!success) QMessageBox::critical(this, "Upload failed", message);
+    logLine(msg);
+    setStatus(msg, success ? 100 : 0);
+    if(!success) emit message("Upload failed", msg, true);
 }
 
-void PublishDatasetWnd::onUploadToServer()
+void PublishDatasetWnd::uploadToServer(const QString &token, bool published)
 {
     if(lastZipPath.isEmpty() || !QFile::exists(lastZipPath))
-    {
-        QMessageBox::warning(this, "Upload", "Create the .zip first (Zip measurement).");
-        return;
-    }
-    if(netMgr != nullptr) { QMessageBox::information(this, "Upload", "An upload is already in progress."); return; }
+    { emit message("Upload", "Create the .zip first (Zip measurement).", true); return; }
+    if(netMgr != nullptr) { emit message("Upload", "An upload is already in progress.", false); return; }
+    if(token.trimmed().isEmpty()) { emit message("Upload", "Enter your API token first.", true); return; }
 
-    QSettings settings;
-    upToken = settings.value("publish/apiToken").toString();
-    bool okToken = false;
-    upToken = QInputDialog::getText(this, "API token", "Enter your OpenEPT API token (Bearer):",
-                                    QLineEdit::Password, upToken, &okToken);
-    if(!okToken || upToken.trimmed().isEmpty()) return;
-    upToken = upToken.trimmed();
-    upPublished = publishCheck->isChecked();
+    upToken = token.trimmed();
+    upPublished = published;
     upFileName = QFileInfo(lastZipPath).fileName();
 
     upFile = new QFile(lastZipPath);
     if(!upFile->open(QIODevice::ReadOnly))
     {
         upFile->deleteLater(); upFile = nullptr;
-        QMessageBox::critical(this, "Upload", "Cannot open the .zip file.");
+        emit message("Upload", "Cannot open the .zip file.", true);
         return;
     }
     upSize = upFile->size();
@@ -1301,7 +1055,7 @@ void PublishDatasetWnd::onUploadToServer()
     }
 
     netMgr = new QNetworkAccessManager(this);
-    uploadButton->setEnabled(false);
+    QSettings().setValue("publish/apiToken", upToken);
 
     logLine(QString("Step 1/3: reserving upload slot on %1 ...").arg(PUBLISH_BASE_URL));
     setStatus("Upload 1/3: reserving upload slot...", -1);
@@ -1341,28 +1095,19 @@ void PublishDatasetWnd::onUploadInitFinished()
     relayReq.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
 
     currentReply = upBuffered ? netMgr->post(relayReq, upData) : netMgr->post(relayReq, upFile);
-
     connect(currentReply, &QNetworkReply::uploadProgress, this, [this](qint64 sent, qint64 total){
         if(total <= 0) return;
         int pct = (int)(sent * 100 / total);
-        statusProgress->setRange(0, 100);
-        statusProgress->setValue(pct);
-        if(sent >= total)
-            statusLabel->setText(QString("Upload 2/3: %1 sent — server validating/relaying, please wait...").arg(upFileName));
-        else
-            statusLabel->setText(QString("Upload 2/3: %1 / %2 MB (%3%)")
-                                 .arg(sent / (1024 * 1024)).arg(total / (1024 * 1024)).arg(pct));
+        if(sent >= total) setStatus(QString("Upload 2/3: %1 sent — server validating/relaying...").arg(upFileName), -1);
+        else setStatus(QString("Upload 2/3: %1 / %2 MB (%3%)").arg(sent / (1024 * 1024)).arg(total / (1024 * 1024)).arg(pct), pct);
     });
     connect(currentReply, &QNetworkReply::finished, this, &PublishDatasetWnd::onUploadRelayFinished);
-    cancelRequested = false;
-    cancelButton->setEnabled(true);
 }
 
 void PublishDatasetWnd::onUploadRelayFinished()
 {
     QNetworkReply *reply = currentReply;
     if(reply == nullptr) return;
-    cancelButton->setEnabled(false);
     int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     QByteArray raw = reply->readAll();
     bool aborted = (reply->error() == QNetworkReply::OperationCanceledError);
@@ -1402,13 +1147,10 @@ void PublishDatasetWnd::onUploadFinalizeFinished()
 
     if(status != 200) { uploadCleanup(false, "validation: " + err); return; }
 
-    QSettings settings;
-    settings.setValue("publish/apiToken", upToken);
-
     QJsonObject obj = QJsonDocument::fromJson(raw).object();
     QJsonObject dataset = obj.value("dataset").toObject();
     QJsonObject report = obj.value("report").toObject();
-    QString summary = QString("Dataset uploaded. Id %1, %2/%3, %4 files. %5")
+    QString summaryMsg = QString("Dataset uploaded. Id %1, %2/%3, %4 files. %5")
         .arg(dataset.value("id").toInt())
         .arg(report.value("acquisition_type").toString())
         .arg(report.value("data_type").toString())
@@ -1416,12 +1158,13 @@ void PublishDatasetWnd::onUploadFinalizeFinished()
         .arg(upPublished ? "Published." : "Draft.");
 
     uploadCleanup(true, "Upload complete.");
-    logLine(summary);
-    QMessageBox::information(this, "Upload complete", summary);
+    logLine(summaryMsg);
+    emit message("Upload complete", summaryMsg, false);
 }
 
-void PublishDatasetWnd::onUploadCancel()
+void PublishDatasetWnd::cancelOp()
 {
+    cancelRequested = true;
     if(currentReply != nullptr) currentReply->abort();
 }
 
@@ -1432,21 +1175,46 @@ QString PublishDatasetWnd::presetsPath() const
     return dir + "/openept_publish_presets.json";
 }
 
-void PublishDatasetWnd::loadPresetList()
+QStringList PublishDatasetWnd::presetList() const
 {
-    presetCombo->blockSignals(true);
-    presetCombo->clear();
-    presetCombo->addItem("");
-
+    QStringList names;
     QFile f(presetsPath());
     if(f.open(QIODevice::ReadOnly))
     {
-        QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
-        QJsonObject presets = root.value("presets").toObject();
-        for(const QString &name : presets.keys()) presetCombo->addItem(name);
+        names = QJsonDocument::fromJson(f.readAll()).object().value("presets").toObject().keys();
         f.close();
     }
-    presetCombo->blockSignals(false);
+    return names;
+}
+
+void PublishDatasetWnd::savePreset(const QString &name)
+{
+    if(name.trimmed().isEmpty()) return;
+    QFile f(presetsPath());
+    QJsonObject root;
+    if(f.open(QIODevice::ReadOnly)) { root = QJsonDocument::fromJson(f.readAll()).object(); f.close(); }
+    QJsonObject presets = root.value("presets").toObject();
+
+    QJsonObject preset;
+    for(const publish_field_t &fld : fields)
+    {
+        if(fld.source != "user" || fld.value.isEmpty()) continue;
+        preset.insert(fld.group + "." + fld.key, fld.value);
+    }
+    presets.insert(name.trimmed(), preset);
+    root.insert("presets", presets);
+    if(f.open(QIODevice::WriteOnly | QIODevice::Text)) { f.write(QJsonDocument(root).toJson(QJsonDocument::Indented)); f.close(); }
+}
+
+void PublishDatasetWnd::deletePreset(const QString &name)
+{
+    QFile f(presetsPath());
+    QJsonObject root;
+    if(f.open(QIODevice::ReadOnly)) { root = QJsonDocument::fromJson(f.readAll()).object(); f.close(); }
+    QJsonObject presets = root.value("presets").toObject();
+    presets.remove(name);
+    root.insert("presets", presets);
+    if(f.open(QIODevice::WriteOnly | QIODevice::Text)) { f.write(QJsonDocument(root).toJson(QJsonDocument::Indented)); f.close(); }
 }
 
 void PublishDatasetWnd::applyPreset(const QString &name)
@@ -1462,66 +1230,8 @@ void PublishDatasetWnd::applyPreset(const QString &name)
         QString full = it.key();
         int dot = full.indexOf(".");
         if(dot <= 0) continue;
-        setFieldValue(full.left(dot), full.mid(dot + 1), it.value().toString());
+        setValue(full.left(dot), full.mid(dot + 1), it.value().toString());
     }
-}
-
-void PublishDatasetWnd::onPresetSelected(int index)
-{
-    Q_UNUSED(index);
-    QString name = presetCombo->currentText();
-    if(!name.isEmpty()) applyPreset(name);
-}
-
-void PublishDatasetWnd::onPresetSave()
-{
-    bool ok = false;
-    QString name = QInputDialog::getText(this, "Save preset", "Preset name:", QLineEdit::Normal, QString(), &ok);
-    if(!ok || name.trimmed().isEmpty()) return;
-    name = name.trimmed();
-
-    QFile f(presetsPath());
-    QJsonObject root;
-    if(f.open(QIODevice::ReadOnly)) { root = QJsonDocument::fromJson(f.readAll()).object(); f.close(); }
-    QJsonObject presets = root.value("presets").toObject();
-
-    QJsonObject preset;
-    for(const publish_field_t &fld : fields)
-    {
-        if(fld.source != "user") continue;
-        if(fld.widget == nullptr) continue;
-        QString text = prvWidgetText(fld.widget);
-        if(text.isEmpty()) continue;
-        preset.insert(fld.group + "." + fld.key, text);
-    }
-    presets.insert(name, preset);
-    root.insert("presets", presets);
-
-    if(f.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-        f.close();
-    }
-    loadPresetList();
-    int idx = presetCombo->findText(name);
-    if(idx >= 0) presetCombo->setCurrentIndex(idx);
-}
-
-void PublishDatasetWnd::onPresetDelete()
-{
-    QString name = presetCombo->currentText();
-    if(name.isEmpty()) return;
-
-    QFile f(presetsPath());
-    QJsonObject root;
-    if(f.open(QIODevice::ReadOnly)) { root = QJsonDocument::fromJson(f.readAll()).object(); f.close(); }
-    QJsonObject presets = root.value("presets").toObject();
-    presets.remove(name);
-    root.insert("presets", presets);
-    if(f.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-        f.close();
-    }
-    loadPresetList();
+    markDirty();
+    emit fieldsChanged();
 }

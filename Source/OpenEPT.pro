@@ -2,6 +2,7 @@ QT       += core gui opengl concurrent
 QT       += network
 QT       += svg
 QT       += serialport
+QT       += quick quickwidgets qml
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets printsupport
 
@@ -169,7 +170,8 @@ else: unix:!android: target.path = /opt/$${TARGET}/bin
 !isEmpty(target.path): INSTALLS += target
 
 RESOURCES += \
-    resource.qrc
+    resource.qrc \
+    Windows/DataAnalyzer/publish.qrc
 
 win32 {
     DLL_SRC = $$absolute_path(../libs/win/libfftw3-3.dll)

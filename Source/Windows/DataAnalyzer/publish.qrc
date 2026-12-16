@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/publish">
+        <file alias="PublishForm.qml">qml/PublishForm.qml</file>
+    </qresource>
+</RCC>

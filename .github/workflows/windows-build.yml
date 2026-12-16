@@ -62,7 +62,7 @@ jobs:
           mkdir deploy\windows\GUI_Deploy
           copy build\release\OpenEPT.exe deploy\windows\GUI_Deploy\
           copy libs\win\libfftw3-3.dll deploy\windows\GUI_Deploy\
-          windeployqt --release --no-translations --no-opengl-sw deploy\windows\GUI_Deploy\OpenEPT.exe
+          windeployqt --release --no-translations --qmldir Source\Windows\DataAnalyzer\qml deploy\windows\GUI_Deploy\OpenEPT.exe
 
       - name: Create installer
         shell: cmd

@@ -127,7 +127,7 @@ DataAnalyzerProfile::DataAnalyzerProfile(QString aWsDirPath, QString aProfileNam
     profileTypeAction->setToolTip("Edit the analysis type of this profile (Battery / Consumption / Other) and the battery name and capacity");
     connect(profileTypeAction, SIGNAL(triggered(bool)), this, SLOT(onEditProfileType()));
 
-    QAction *publishAction = plotsToolBar->addAction(QIcon(QPixmap(":/images/NewSet/save.png")), "Publish / Zip");
+    QAction *publishAction = plotsToolBar->addAction(QIcon(QPixmap(":/images/NewSet/publish.png")), "Publish / Zip");
     publishAction->setToolTip("Fill dataset metadata and package the measurement into a .zip for publishing");
     connect(publishAction, SIGNAL(triggered(bool)), this, SLOT(onPublishDataset()));
 

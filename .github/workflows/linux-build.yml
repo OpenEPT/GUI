@@ -26,9 +26,19 @@ jobs:
             qtbase5-dev \
             qtbase5-dev-tools \
             qt5-qmake \
+            qtdeclarative5-dev \
+            qtquickcontrols2-5-dev \
             libqt5svg5-dev \
             libqt5opengl5-dev \
             libqt5serialport5-dev \
+            libqt5quickcontrols2-5 \
+            qml-module-qtquick2 \
+            qml-module-qtquick-controls2 \
+            qml-module-qtquick-templates2 \
+            qml-module-qtquick-layouts \
+            qml-module-qtquick-window2 \
+            qml-module-qtquick-dialogs \
+            qml-module-qtgraphicaleffects \
             libgl1-mesa-dev \
             libfuse2 \
             dpkg-dev \
