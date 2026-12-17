@@ -41,7 +41,6 @@ jobs:
         with:
           version: 5.15.2
           arch: win64_msvc2019_64
-          tools: 'tools_openssl_x64'
           cache: true
 
       - name: Setup MSVC
@@ -68,11 +67,25 @@ jobs:
       - name: Bundle OpenSSL
         shell: pwsh
         run: |
-          $dlls = Get-ChildItem -Path . -Recurse -Include libssl-1_1-x64.dll,libcrypto-1_1-x64.dll -ErrorAction SilentlyContinue |
-                  Sort-Object FullName -Unique
-          if (-not $dlls) { throw "OpenSSL 1.1 DLLs not found (tools_openssl_x64)." }
-          foreach ($d in $dlls) { Copy-Item $d.FullName deploy\windows\GUI_Deploy\ -Force }
-          Get-ChildItem deploy\windows\GUI_Deploy\libssl-1_1-x64.dll, deploy\windows\GUI_Deploy\libcrypto-1_1-x64.dll
+          # Qt 5.15 needs OpenSSL 1.1 at runtime (libssl-1_1-x64.dll / libcrypto-1_1-x64.dll).
+          # Git for Windows ships these on every GitHub windows runner.
+          $needed = @("libssl-1_1-x64.dll", "libcrypto-1_1-x64.dll")
+          $dirs = @(
+            "C:\Program Files\Git\mingw64\bin",
+            "C:\Program Files\Git\usr\bin",
+            "C:\Strawberry\c\bin"
+          )
+          foreach ($n in $needed) {
+            $src = $null
+            foreach ($d in $dirs) { $p = Join-Path $d $n; if (Test-Path $p) { $src = $p; break } }
+            if (-not $src) {
+              $hit = Get-ChildItem "C:\Program Files\Git" -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($hit) { $src = $hit.FullName }
+            }
+            if (-not $src) { throw "OpenSSL DLL not found on runner: $n" }
+            Copy-Item $src deploy\windows\GUI_Deploy\ -Force
+            Write-Host "Bundled $n from $src"
+          }
 
       - name: Create installer
         shell: cmd
