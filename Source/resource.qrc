@@ -10,6 +10,7 @@
         <file>images/addSingle.png</file>
         <file>images/addMultiple.png</file>
         <file>images/main.png</file>
+        <file>images/openept.png</file>
         <file>images/expand.png</file>
         <file>images/moveGraph.png</file>
         <file>images/zoom_area.png</file>
@@ -34,6 +35,7 @@
         <file>images/NewSet/zoom_out.png</file>
         <file>images/NewSet/console.png</file>
         <file>images/NewSet/save.png</file>
+        <file>images/NewSet/publish.png</file>
         <file>images/NewSet/load.png</file>
         <file>images/NewSet/analysis.png</file>
         <file>images/NewSet/dataAnalyzer.png</file>

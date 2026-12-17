@@ -14,6 +14,7 @@ class DataAnalyzerWorker : public QObject
 public:
     explicit DataAnalyzerWorker(QObject *parent = nullptr);
     bool     setLimits(int limitsNumber);
+    QVector<QVector<double>>            parseVCData(const QString &filePath);
 
 public slots:
     void processVoltCurConData(const QString &wsDirPath, const QString &selectedConsumptionProfile);
@@ -26,7 +27,6 @@ signals:
     void updateProgressText(QString text);
 
 private:
-    QVector<QVector<double>>            parseVCData(const QString &filePath);
     QVector<QVector<double>>            parseConsumptionData(const QString &filePath);
     QVector<QPair<QString, int>>        parseEPFile(const QString &filePath);
 

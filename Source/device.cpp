@@ -3,6 +3,7 @@
 #include "device.h"
 #include <QtMath>
 #include <QDateTime>
+#include <QCoreApplication>
 
 Device::Device(QObject *parent, ApplicationParameters* params, unsigned int deviceID)
     : QObject{parent}
@@ -103,6 +104,18 @@ bool Device::acquisitionStop()
     return true;
 }
 
+void Device::drainAcquisitionPipeline()
+{
+    if(dataProcessing == NULL) return;
+    QCoreApplication::sendPostedEvents(dataProcessing, QEvent::MetaCall);
+}
+
+void Device::armCounterRoll()
+{
+    if(dataProcessing == NULL) return;
+    QMetaObject::invokeMethod(dataProcessing, "armCounterRoll", Qt::QueuedConnection);
+}
+
 bool Device::acquisitionPause()
 {
     QString response;
@@ -176,6 +189,9 @@ bool Device::createStreamLink(QString ip, int* id)
     QObject::connect(streamLink, &StreamLink::sigNewSamplesBufferReceived, dataProcessing, &DataProcessing::onNewSampleBufferReceived, Qt::QueuedConnection);
     connect(dataProcessing, SIGNAL(sigNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)),
             this, SLOT(onNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)), Qt::UniqueConnection);
+
+    connect(dataProcessing, &DataProcessing::sigAcquisitionCounterReset,
+            this, &Device::sigAcquisitionCounterReset, static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::UniqueConnection));
 
     connect(dataProcessing, SIGNAL(sigNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)),
             this, SLOT(onNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)), Qt::UniqueConnection);

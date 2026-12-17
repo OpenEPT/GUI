@@ -78,6 +78,7 @@ public slots:
     void    onDeviceWndChargeMarkersEnabled(bool enabled);
     void    onDeviceWndChDschSaveToFileChanged(bool saveToFile);
     void    onDeviceWndChDschAcqControl(int action, int cycleNumber);
+    void    onAcquisitionCounterReset();
     void    onDeviceWndChDschInitActive(bool active);
     void    onDeviceWndChDschProgramInfo(QString info);
     void    onDeviceStatusLinkStale();
@@ -258,6 +259,9 @@ private:
     QString                         consumptionProfileName;
     bool                            consumptionProfileNameSet;
     bool                            consumptionProfileNameExists;
+    bool                            prvCycleRollPending;
+    QString                         prvCycleRollPath;
+    int                             prvCycleRollNumber;
     bool                            globalSaveToFileEnabled; //Mark that for one consumption profile data are stored in file
     bool                            chDschSaveToFileEnabled;
     bool                            writeSamplesToFileEnabled;

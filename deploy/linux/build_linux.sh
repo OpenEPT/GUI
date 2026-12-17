@@ -91,9 +91,12 @@ info "Building AppImage"
 
 cd "${WORK_DIR}"
 
+QML_DIR="$(realpath "${SCRIPT_DIR}/../../Source/Windows/DataAnalyzer/qml")"
+
 "${LINUXDEPLOYQT}" \
     "${APPDIR}/openept.desktop" \
     -qmake="${QMAKE}" \
+    -qmldir="${QML_DIR}" \
     -appimage \
     ${LINUXDEPLOYQT_EXTRA_ARGS}
 

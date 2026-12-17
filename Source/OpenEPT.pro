@@ -2,6 +2,7 @@ QT       += core gui opengl concurrent
 QT       += network
 QT       += svg
 QT       += serialport
+QT       += quick quickwidgets qml
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets printsupport
 
@@ -51,6 +52,8 @@ SOURCES += \
     Windows/About/aboutwnd.cpp \
     Windows/About/updatechecker.cpp \
     Windows/BatteryParams/batterycyclewnd.cpp \
+    Windows/BatteryParams/batteryfullcyclewnd.cpp \
+    Windows/BatteryParams/multicycleanalysiswnd.cpp \
     Windows/BatteryParams/batteryfitintervalwnd.cpp \
     Windows/BatteryParams/batteryfitqualitywnd.cpp \
     Windows/BatteryParams/batteryparamsbarwnd.cpp \
@@ -65,6 +68,9 @@ SOURCES += \
     Windows/Console/consolewnd.cpp \
     Windows/DataAnalyzer/dataanalyzer.cpp \
     Windows/DataAnalyzer/dataanalyzerprofile.cpp \
+    Windows/DataAnalyzer/multicycleprofile.cpp \
+    Windows/DataAnalyzer/publishdatasetwnd.cpp \
+    Windows/DataAnalyzer/datasetbrowserwnd.cpp \
     Windows/DataAnalyzer/dataanalyzerstatistics.cpp \
     Windows/Device/calibrationwnd.cpp \
     Windows/Device/autocalibrationwnd.cpp \
@@ -108,6 +114,8 @@ HEADERS += \
     Windows/About/aboutwnd.h \
     Windows/About/updatechecker.h \
     Windows/BatteryParams/batterycyclewnd.h \
+    Windows/BatteryParams/batteryfullcyclewnd.h \
+    Windows/BatteryParams/multicycleanalysiswnd.h \
     Windows/BatteryParams/batteryfitintervalwnd.h \
     Windows/BatteryParams/batteryfitqualitywnd.h \
     Windows/BatteryParams/batteryparamsbarwnd.h \
@@ -122,6 +130,9 @@ HEADERS += \
     Windows/Console/consolewnd.h \
     Windows/DataAnalyzer/dataanalyzer.h \
     Windows/DataAnalyzer/dataanalyzerprofile.h \
+    Windows/DataAnalyzer/multicycleprofile.h \
+    Windows/DataAnalyzer/publishdatasetwnd.h \
+    Windows/DataAnalyzer/datasetbrowserwnd.h \
     Windows/DataAnalyzer/dataanalyzerworker.h \
     Windows/DataAnalyzer/dataanalyzerstatistics.h \
     Windows/Device/calibrationwnd.h \
@@ -161,7 +172,8 @@ else: unix:!android: target.path = /opt/$${TARGET}/bin
 !isEmpty(target.path): INSTALLS += target
 
 RESOURCES += \
-    resource.qrc
+    resource.qrc \
+    Windows/DataAnalyzer/publish.qrc
 
 win32 {
     DLL_SRC = $$absolute_path(../libs/win/libfftw3-3.dll)
