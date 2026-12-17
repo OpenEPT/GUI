@@ -10,6 +10,8 @@
 #include <QStyleFactory>
 #include <QPalette>
 #include <QColor>
+#include <QIcon>
+#include <QGuiApplication>
 
 int main(int argc, char *argv[])
 {
@@ -20,6 +22,8 @@ int main(int argc, char *argv[])
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 
     QApplication a(argc, argv);
+    QGuiApplication::setDesktopFileName("openept");
+    a.setWindowIcon(QIcon(":/images/openept.png"));
 
     if(a.primaryScreen() != nullptr)
     {

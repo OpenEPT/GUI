@@ -70,6 +70,7 @@ SOURCES += \
     Windows/DataAnalyzer/dataanalyzerprofile.cpp \
     Windows/DataAnalyzer/multicycleprofile.cpp \
     Windows/DataAnalyzer/publishdatasetwnd.cpp \
+    Windows/DataAnalyzer/datasetbrowserwnd.cpp \
     Windows/DataAnalyzer/dataanalyzerstatistics.cpp \
     Windows/Device/calibrationwnd.cpp \
     Windows/Device/autocalibrationwnd.cpp \
@@ -131,6 +132,7 @@ HEADERS += \
     Windows/DataAnalyzer/dataanalyzerprofile.h \
     Windows/DataAnalyzer/multicycleprofile.h \
     Windows/DataAnalyzer/publishdatasetwnd.h \
+    Windows/DataAnalyzer/datasetbrowserwnd.h \
     Windows/DataAnalyzer/dataanalyzerworker.h \
     Windows/DataAnalyzer/dataanalyzerstatistics.h \
     Windows/Device/calibrationwnd.h \

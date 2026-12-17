@@ -1,5 +1,6 @@
 #include "dataanalyzer.h"
 #include "ui_dataanalyzer.h"
+#include "datasetbrowserwnd.h"
 #include <QFileDialog>
 #include <math.h>
 #include <QMessageBox>
@@ -83,11 +84,18 @@ DataAnalyzer::DataAnalyzer(QWidget *parent, QString aWsDirPath) :
     deleteProfilePushb->setFixedSize(30, 30);
     connect(deleteProfilePushb, SIGNAL(clicked(bool)), this, SLOT(onDeleteConsumptionProfile()));
 
+    QPushButton *browseDatasetsPushb = new QPushButton();
+    browseDatasetsPushb->setIcon(QIcon(QPixmap(":/images/NewSet/load.png")));
+    browseDatasetsPushb->setText(" Datasets...");
+    browseDatasetsPushb->setToolTip("Browse local and server datasets; download server datasets in the background");
+    connect(browseDatasetsPushb, SIGNAL(clicked(bool)), this, SLOT(onOpenDatasetBrowser()));
+
     topLayout->addWidget(detectedProfilesLabe);
     topLayout->addWidget(reloadProfileNamesPushb);
     topLayout->addWidget(consumptionProfilesCB);
     topLayout->addWidget(processFilePushb);
     topLayout->addWidget(deleteProfilePushb);
+    topLayout->addWidget(browseDatasetsPushb);
     topLayout->addStretch();
 
     mainLayout->addLayout(topLayout);
@@ -243,58 +251,7 @@ QString DataAnalyzer::profileAnalysisType(const QString &profilePath)
 
 void DataAnalyzer::onRealoadConsumptionProfiles()
 {
-    QDialog dialog(this);
-    dialog.setWindowTitle("Reload profiles");
-    QVBoxLayout *layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel("Reload local profiles from the workspace.", &dialog));
-
-    QCheckBox *serverCheck = new QCheckBox("Also load datasets from the server", &dialog);
-    layout->addWidget(serverCheck);
-
-    layout->addWidget(new QLabel("API token (optional — needed for private/draft datasets):", &dialog));
-    QLineEdit *tokenEdit = new QLineEdit(&dialog);
-    tokenEdit->setEchoMode(QLineEdit::Password);
-    tokenEdit->setText(QSettings().value("publish/apiToken").toString());
-    tokenEdit->setEnabled(false);
-    layout->addWidget(tokenEdit);
-
-    connect(serverCheck, &QCheckBox::toggled, tokenEdit, &QLineEdit::setEnabled);
-
-    QDialogButtonBox *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    layout->addWidget(box);
-    connect(box, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-
-    if(dialog.exec() != QDialog::Accepted) return;
-
-    serverDatasetIds.clear();
-    serverDatasetSizes.clear();
-    serverToken.clear();
-    consumptionProfilesCB->clear();
-    consumptionProfilesCB->setEnabled(false);
-
-    int serverCount = 0;
-    if(serverCheck->isChecked())
-    {
-        serverToken = tokenEdit->text().trimmed();
-        if(!serverToken.isEmpty()) QSettings().setValue("publish/apiToken", serverToken);
-        serverCount = appendServerProfiles(serverToken);
-        if(serverCount > 0) consumptionProfilesCB->insertSeparator(consumptionProfilesCB->count());
-    }
-
-    int localCount = appendLocalProfiles();
-
-    if(serverCount + localCount > 0)
-    {
-        consumptionProfilesCB->setEnabled(true);
-        detectedProfilesLabe->setText(serverCount > 0
-            ? QString("%1 server + %2 local profile(s)").arg(serverCount).arg(localCount)
-            : "Select one consumption profile");
-    }
-    else
-    {
-        detectedProfilesLabe->setText("No detected consumption profile");
-    }
+    realoadConsumptionProfiles();
 }
 
 int DataAnalyzer::appendServerProfiles(const QString &token)
@@ -571,10 +528,6 @@ void DataAnalyzer::attachProfile(DataAnalyzerProfile *profile, QString title)
 
 void DataAnalyzer::onLoadConsumptionProfileData()
 {
-    DataAnalyzerProfile *profile;
-    QString title;
-    int counter;
-
     if(selectedConsumptionProfile.isEmpty() || !consumptionProfilesCB->isEnabled())
     {
         QMessageBox::warning(this, "Load profile", "No consumption profile selected");
@@ -590,16 +543,21 @@ void DataAnalyzer::onLoadConsumptionProfileData()
         profilePath = localRel;
     }
 
-    counter = profileCounters.value(profilePath, 0) + 1;
+    loadProfilePath(profilePath);
+}
+
+void DataAnalyzer::loadProfilePath(const QString &profilePath)
+{
+    if(profilePath.isEmpty()) return;
+
+    int counter = profileCounters.value(profilePath, 0) + 1;
     profileCounters[profilePath] = counter;
-    title = profilePath.section('/', -1);
+    QString title = profilePath.section('/', -1);
     if(counter > 1) title += " (" + QString::number(counter) + ")";
 
-    profile = new DataAnalyzerProfile(wsDirPath, profilePath);
+    DataAnalyzerProfile *profile = new DataAnalyzerProfile(wsDirPath, profilePath);
     profiles.append(profile);
 
-    /*The tab icon follows the profile type: battery, OpenEPT for consumption, and the
-      default icon is kept for an other/untyped profile*/
     QString profileType = profileAnalysisType(profilePath);
     if(profileType == "Battery") profile->setWindowIcon(QIcon(":/images/NewSet/battery.png"));
     else if(profileType == "Consumption") profile->setWindowIcon(QIcon(":/images/main.png"));
@@ -608,8 +566,24 @@ void DataAnalyzer::onLoadConsumptionProfileData()
     connect(profile, SIGNAL(destroyed(QObject*)), this, SLOT(onProfileDestroyed(QObject*)));
 
     attachProfile(profile, title);
-
     profile->startLoading();
+}
+
+void DataAnalyzer::onOpenDatasetBrowser()
+{
+    DatasetBrowserWnd *browser = new DatasetBrowserWnd(wsDirPath, this);
+    browser->setAttribute(Qt::WA_DeleteOnClose, true);
+    connect(browser, &DatasetBrowserWnd::sigOpenProfile, this, &DataAnalyzer::onOpenProfileFromBrowser);
+    connect(browser, &DatasetBrowserWnd::sigProfilesChanged, this, &DataAnalyzer::realoadConsumptionProfiles);
+    browser->show();
+    browser->raise();
+    browser->activateWindow();
+}
+
+void DataAnalyzer::onOpenProfileFromBrowser(QString relPath)
+{
+    realoadConsumptionProfiles();
+    loadProfilePath(relPath);
 }
 
 QMdiSubWindow* DataAnalyzer::subWindowFor(DataAnalyzerProfile *profile)

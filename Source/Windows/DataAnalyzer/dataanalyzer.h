@@ -41,6 +41,8 @@ public slots:
     void                                onRealoadConsumptionProfiles();
     void                                onConsumptionProfileChanged(int index);
     void                                onLoadConsumptionProfileData();
+    void                                onOpenDatasetBrowser();
+    void                                onOpenProfileFromBrowser(QString relPath);
     void                                onProfileDockStateToggleRequested();
     void                                onMaximizeProfile();
     void                                onProfileDestroyed(QObject *object);
@@ -67,6 +69,7 @@ private:
     QStringList                         listConsumptionProfiles();
     void                                listConsumptionProfilesInDir(QDir dir, QString relativePath, QStringList& profiles, int depth);
     void                                realoadConsumptionProfiles();
+    void                                loadProfilePath(const QString &profilePath);
     int                                 appendLocalProfiles();
     int                                 appendServerProfiles(const QString &token);
     bool                                downloadServerDataset(int id, const QString &token, qint64 knownTotal, QString *outRelPath);
