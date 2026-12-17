@@ -41,6 +41,7 @@ jobs:
         with:
           version: 5.15.2
           arch: win64_msvc2019_64
+          tools: 'tools_openssl_x64'
           cache: true
 
       - name: Setup MSVC
@@ -63,6 +64,15 @@ jobs:
           copy build\release\OpenEPT.exe deploy\windows\GUI_Deploy\
           copy libs\win\libfftw3-3.dll deploy\windows\GUI_Deploy\
           windeployqt --release --no-translations --qmldir Source\Windows\DataAnalyzer\qml deploy\windows\GUI_Deploy\OpenEPT.exe
+
+      - name: Bundle OpenSSL
+        shell: pwsh
+        run: |
+          $dlls = Get-ChildItem -Path . -Recurse -Include libssl-1_1-x64.dll,libcrypto-1_1-x64.dll -ErrorAction SilentlyContinue |
+                  Sort-Object FullName -Unique
+          if (-not $dlls) { throw "OpenSSL 1.1 DLLs not found (tools_openssl_x64)." }
+          foreach ($d in $dlls) { Copy-Item $d.FullName deploy\windows\GUI_Deploy\ -Force }
+          Get-ChildItem deploy\windows\GUI_Deploy\libssl-1_1-x64.dll, deploy\windows\GUI_Deploy\libcrypto-1_1-x64.dll
 
       - name: Create installer
         shell: cmd

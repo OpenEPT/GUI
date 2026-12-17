@@ -28,6 +28,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QNetworkReply>
+#include <QSslSocket>
 #include <QUrl>
 
 #define DATASET_BASE_URL "https://openept.net"
@@ -213,6 +214,17 @@ void DatasetBrowserWnd::addLocalRows()
 
 void DatasetBrowserWnd::fetchServerRows()
 {
+    if(!QSslSocket::supportsSsl())
+    {
+        setBusy(false, "Idle");
+        QMessageBox::warning(this, "Server datasets",
+                             "Secure connections (TLS/OpenSSL) are not available in this build, so server "
+                             "datasets cannot be loaded.\n\nOpenSSL build: " + QSslSocket::sslLibraryBuildVersionString() +
+                             "\n\nThe installed package is missing the OpenSSL libraries. Reinstall OpenEPT or install "
+                             "OpenSSL on this machine.");
+        return;
+    }
+
     QString path = token.isEmpty() ? "/api/datasets/public" : "/api/datasets";
     QNetworkRequest req(QUrl(QString(DATASET_BASE_URL) + path));
     if(!token.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token.toUtf8());
