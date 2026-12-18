@@ -396,21 +396,6 @@ Pane {
             }
         }
 
-        // Status + progress + cancel (hidden while the pipeline panel is shown)
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            visible: !publish.pipelineActive
-            Label { text: publish.statusText; Layout.fillWidth: true; elide: Text.ElideRight; color: "#1f2a37" }
-            ProgressBar {
-                Layout.preferredWidth: 220
-                indeterminate: publish.progressValue < 0
-                from: 0; to: 100
-                value: publish.progressValue < 0 ? 0 : publish.progressValue
-            }
-            AppButton { text: "Cancel"; onClicked: publish.cancelOp() }
-        }
-
         // Upload bar
         RowLayout {
             Layout.fillWidth: true
@@ -441,18 +426,16 @@ Pane {
                 ToolTip.text: "Off: uploads as a private draft visible only to you.\nOn: requests public listing — a reviewer approves it before it appears publicly."
                 MouseArea { id: helpMouse; anchors.fill: parent; hoverEnabled: true }
             }
+            Item { Layout.fillWidth: true }
             AppButton {
                 text: "Upload to server"
                 font.bold: true
                 enabled: !publish.publishBusy
-                ToolTip.visible: hovered
-                ToolTip.text: "Generates the JSON, zips with max compression, then uploads — all in one step"
                 onClicked: {
                     if (rememberToken.checked) publish.saveToken(tokenField.text)
                     publish.publishAll(tokenField.text, publishSwitch.checked)
                 }
             }
-            Item { Layout.fillWidth: true }
         }
 
         // Publish pipeline — appears after clicking "Upload to server"
@@ -530,12 +513,7 @@ Pane {
         }
 
         // Log
-        RowLayout {
-            Layout.fillWidth: true
-            Label { text: "Log"; color: "#5b6572"; font.pixelSize: 11 }
-            Item { Layout.fillWidth: true }
-            AppButton { text: "Copy log"; onClicked: { logArea.selectAll(); logArea.copy(); logArea.deselect() } }
-        }
+        Label { text: "Log  (select text, right-click to copy)"; color: "#5b6572"; font.pixelSize: 11 }
         ScrollView {
             Layout.fillWidth: true
             Layout.preferredHeight: 140
@@ -553,7 +531,7 @@ Pane {
 
                 Menu {
                     id: logMenu
-                    MenuItem { text: "Copy"; enabled: logArea.selectedText.length > 0; onTriggered: logArea.copy() }
+                    MenuItem { text: "Copy selected"; enabled: logArea.selectedText.length > 0; onTriggered: logArea.copy() }
                     MenuItem { text: "Copy all"; onTriggered: { logArea.selectAll(); logArea.copy(); logArea.deselect() } }
                     MenuItem { text: "Select all"; onTriggered: logArea.selectAll() }
                 }
