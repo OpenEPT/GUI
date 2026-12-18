@@ -23,12 +23,14 @@ class ZipWorker : public QObject
     Q_OBJECT
 public:
     QString     sevenZip;
+    QString     winTool;
     QString     workingDir;
     QString     folder;
     QString     tmpZip;
     QString     zipPath;
     int         compressionLevel;
     int         totalFiles;
+    qint64      totalBytes;
     QStringList excludedCycles;
     QAtomicInt  cancel;
 

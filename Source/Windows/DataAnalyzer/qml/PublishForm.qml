@@ -46,7 +46,14 @@ Pane {
     }
     Connections {
         target: publish
-        function onMessage(t, tx, err) { msgDlg.title = t; msgDlg.text = tx; msgDlg.icon = err ? Dlg.StandardIcon.Warning : Dlg.StandardIcon.Information; msgDlg.open() }
+        function onMessage(t, tx, err) {
+            msgDlg.title = t
+            msgDlg.text = tx
+            msgDlg.icon = (t === "Error") ? Dlg.StandardIcon.Critical
+                        : (t === "Warning") ? Dlg.StandardIcon.Warning
+                        : Dlg.StandardIcon.Information
+            msgDlg.open()
+        }
     }
 
     Dlg.FileDialog {
@@ -427,15 +434,38 @@ Pane {
         }
 
         // Log
+        RowLayout {
+            Layout.fillWidth: true
+            Label { text: "Log"; color: "#5b6572"; font.pixelSize: 11 }
+            Item { Layout.fillWidth: true }
+            Button { text: "Copy log"; flat: true; onClicked: { logArea.selectAll(); logArea.copy(); logArea.deselect() } }
+        }
         ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: 120
+            Layout.preferredHeight: 140
+            clip: true
             TextArea {
+                id: logArea
                 readOnly: true
+                selectByMouse: true
+                persistentSelection: true
                 text: publish.logText
                 wrapMode: TextArea.Wrap
                 font.family: "monospace"
                 font.pixelSize: 11
+                onTextChanged: if (selectedText.length === 0) cursorPosition = length
+
+                Menu {
+                    id: logMenu
+                    MenuItem { text: "Copy"; enabled: logArea.selectedText.length > 0; onTriggered: logArea.copy() }
+                    MenuItem { text: "Copy all"; onTriggered: { logArea.selectAll(); logArea.copy(); logArea.deselect() } }
+                    MenuItem { text: "Select all"; onTriggered: logArea.selectAll() }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    onClicked: logMenu.popup()
+                }
             }
         }
     }

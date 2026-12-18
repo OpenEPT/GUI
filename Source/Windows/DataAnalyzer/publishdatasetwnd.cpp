@@ -578,7 +578,7 @@ long long PublishDatasetWnd::countSamples()
 void PublishDatasetWnd::computeStatistics()
 {
     QStringList vcFiles = sampleFiles();
-    if(vcFiles.isEmpty()) { emit message("Statistics", "No vc.csv sample files found.", true); return; }
+    if(vcFiles.isEmpty()) { logLine("Statistics: no vc.csv sample files found in the measurement."); emit message("Error", "No sample files found.", true); return; }
 
     double samplingPeriodMs = summaryValue(summary, "Sampling period [ms]").toDouble();
     cancelRequested = false;
@@ -619,7 +619,7 @@ void PublishDatasetWnd::computeStatistics()
         QApplication::processEvents();
     }
 
-    if(count == 0) { emit message("Statistics", "No valid samples parsed.", true); return; }
+    if(count == 0) { logLine("Statistics: parsed 0 valid samples from the vc.csv file(s)."); emit message("Error", "No valid samples parsed.", true); return; }
 
     double avgI = sumI / count, avgV = sumV / count;
     double rmsI = qSqrt(sumI2 / count);
@@ -653,9 +653,13 @@ void PublishDatasetWnd::computeStatistics()
     setStatus("Statistics computed.", 100);
     emit fieldsChanged();
     if(samplingPeriodMs <= 0)
-        emit message("Statistics", "Sample-based statistics computed. Duration/charge/energy need the "
-                     "sampling period (absent in this legacy OpenEPT.txt); duration is derived from the "
-                     "sampling rate if you enter it.", false);
+    {
+        logLine("Statistics note: this legacy OpenEPT.txt has no sampling period, so duration/charge/energy "
+                "could not be computed directly. Enter the sampling rate and duration is derived from it.");
+        emit message("Warning", "Statistics computed (sampling period missing — see the log).", false);
+    }
+    else
+        emit message("Success", "Statistics computed.", false);
 }
 
 QString PublishDatasetWnd::fileRole(const QString &relPath) const
@@ -844,15 +848,16 @@ void PublishDatasetWnd::generateJson()
     if(!missing.isEmpty())
     {
         setStatus("Fill the required fields before generating JSON.", 0);
-        logLine(QString("JSON not generated — %1 required field(s) empty.").arg(missing.size()));
-        emit message("Missing required fields",
-                     "Fill these required fields before generating the JSON:\n\n\342\200\242 " + missing.join("\n\342\200\242 "), true);
+        logLine(QString("JSON not generated — %1 required field(s) still empty:").arg(missing.size()));
+        for(const QString &m : missing) logLine("    - " + m);
+        emit message("Warning", QString("%1 required field(s) empty — see the log for the list.").arg(missing.size()), true);
         return;
     }
 
-    logLine("Generating metadata.json (collecting fields, copying figures)...");
+    logLine("Generate JSON: collecting fields and copying figures into figures/ ...");
     bool ok = false;
     QJsonObject meta = collectMetadata(&ok, nullptr);
+    logLine("Generate JSON: fields collected. Building file manifest with SHA-256 checksums...");
 
     setStatus("Generating JSON: building file manifest (SHA-256)...", -1);
     cancelRequested = false;
@@ -865,7 +870,8 @@ void PublishDatasetWnd::generateJson()
     if(!out.open(QIODevice::WriteOnly | QIODevice::Text))
     {
         setStatus("Generate JSON failed.", 0);
-        emit message("Generate JSON", "Unable to write metadata.json", true);
+        logLine("Generate JSON failed: cannot open " + measurementDir + "/" + PUBLISH_METADATA_FILE + " for writing (permissions?).");
+        emit message("Error", "Unable to write metadata.json (see the log).", true);
         return;
     }
     QByteArray json = doc.toJson(QJsonDocument::Indented);
@@ -873,20 +879,21 @@ void PublishDatasetWnd::generateJson()
     out.close();
 
     dirty = false;
-    logLine(QString("metadata.json written (%1 KB), manifest total %2 MB. You can now create the zip.")
+    logLine(QString("metadata.json written: %1 KB, manifest covers %2 MB of data. You can now create the zip.")
             .arg(json.size() / 1024.0, 0, 'f', 1).arg(total / (1024.0 * 1024.0), 0, 'f', 1));
     setStatus("metadata.json written.", 100);
     emit readinessChanged();
     emit fieldsChanged();
-    emit message("Generate JSON", "metadata.json written to the measurement directory.", false);
+    emit message("Success", "metadata.json written to the measurement directory.", false);
 }
 
 void PublishDatasetWnd::zipMeasurement()
 {
-    if(zipRunning) { emit message("Zip", "A zip is already in progress.", false); return; }
+    if(zipRunning) { emit message("Warning", "A zip is already in progress.", false); return; }
     if(!jsonReady())
     {
-        emit message("Zip", "Generate metadata.json first (and regenerate it after any change).", true);
+        logLine("Zip blocked: metadata.json is missing or stale. Click Generate JSON first (and after any field change).");
+        emit message("Warning", "Generate metadata.json first (see the log).", true);
         return;
     }
     if(!QFile::exists(measurementDir + "/" + PUBLISH_METADATA_FILE)) return;
@@ -902,6 +909,7 @@ void PublishDatasetWnd::zipMeasurement()
     if(QFile::exists(tmpZip)) QFile::remove(tmpZip);
 
     int totalFiles = 0;
+    qint64 totalBytes = 0;
     {
         QDir root(measurementDir);
         QStringList big;
@@ -913,15 +921,18 @@ void PublishDatasetWnd::zipMeasurement()
             if(fi.suffix().toLower() == "zip") continue;
             if(cycleFileExcluded(root.relativeFilePath(fi.absoluteFilePath()))) continue;
             totalFiles++;
+            totalBytes += fi.size();
             if(fi.size() >= 4000000000LL)
                 big << QString("%1 (%2 GB)").arg(fi.fileName()).arg(fi.size() / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
         }
         if(!big.isEmpty())
-            emit message("Large file (ZIP64)",
-                         "These files are 4 GB or larger:\n\n" + big.join("\n") +
-                         "\n\nA standard ZIP needs ZIP64 for a 4 GB+ file, which the server rejects on upload. "
-                         "The archive is still created for local use; upload will fail until the server supports "
-                         "ZIP64 (or per-cycle files stay under 4 GB).", true);
+        {
+            logLine("Warning: these files are 4 GB or larger:");
+            for(const QString &b : big) logLine("    - " + b);
+            logLine("A standard ZIP needs ZIP64 for a 4 GB+ file, which the server rejects on upload. "
+                    "The archive is still created locally, but upload will fail unless per-cycle files stay under 4 GB.");
+            emit message("Warning", "A file is 4 GB or larger — upload may be rejected (see the log).", true);
+        }
     }
     if(totalFiles < 1) totalFiles = 1;
 
@@ -933,26 +944,38 @@ void PublishDatasetWnd::zipMeasurement()
     if(sevenZip.isEmpty()) sevenZip = QStandardPaths::findExecutable("7za");
     if(sevenZip.isEmpty()) sevenZip = QStandardPaths::findExecutable("7zr");
 
+    QString winTool;
     if(sevenZip.isEmpty())
     {
 #ifdef Q_OS_WIN
-        if(QStandardPaths::findExecutable("powershell").isEmpty()
-           && QStandardPaths::findExecutable("pwsh").isEmpty())
+        if(!QStandardPaths::findExecutable("tar").isEmpty())
         {
-            emit message("Zip measurement",
-                         "No archiver found. Install 7-Zip (add 7z to PATH), or make sure Windows PowerShell "
-                         "(Compress-Archive) is available.", true);
+            winTool = "tar";
+            logLine("7-Zip not found — using Windows tar (bsdtar), which handles large archives.");
+        }
+        else if(!QStandardPaths::findExecutable("powershell").isEmpty()
+                || !QStandardPaths::findExecutable("pwsh").isEmpty())
+        {
+            winTool = "powershell";
+            if(!excludedCycles.isEmpty())
+            {
+                logLine("Note: PowerShell Compress-Archive cannot exclude cycles. Install 7-Zip (7z on PATH) "
+                        "to leave out deselected cycles. Zipping all cycles for now.");
+                emit message("Warning", "Cannot exclude cycles without 7-Zip (see the log).", false);
+            }
+            logLine("7-Zip and tar not found — using PowerShell Compress-Archive (limited to 2 GB archives).");
+        }
+        else
+        {
+            logLine("No archiver available: 7z, tar.exe and PowerShell were all absent from PATH.");
+            emit message("Error", "No archiver found — see the log.", true);
             return;
         }
-        if(!excludedCycles.isEmpty())
-            emit message("Cycle selection", "Windows PowerShell archiving cannot exclude cycles — install 7-Zip "
-                         "(7z on PATH) to leave out deselected cycles. Zipping all cycles for now.", false);
-        logLine("7-Zip not found on PATH — using Windows PowerShell Compress-Archive.");
 #else
         if(QStandardPaths::findExecutable("zip").isEmpty())
         {
-            emit message("Zip measurement",
-                         "No archiver found. Install 'zip' or 7-Zip (7z) and try again.", true);
+            logLine("No archiver available: neither 'zip' nor 7-Zip (7z) was found on PATH.");
+            emit message("Error", "No archiver found — see the log.", true);
             return;
         }
         logLine("7-Zip not found — using the system 'zip' tool.");
@@ -964,12 +987,14 @@ void PublishDatasetWnd::zipMeasurement()
 
     zipWorker = new ZipWorker;
     zipWorker->sevenZip = sevenZip;
+    zipWorker->winTool = winTool;
     zipWorker->workingDir = parent;
     zipWorker->folder = folder;
     zipWorker->tmpZip = tmpZip;
     zipWorker->zipPath = zipPath;
     zipWorker->compressionLevel = compressionLevel;
     zipWorker->totalFiles = totalFiles;
+    zipWorker->totalBytes = totalBytes;
     zipWorker->excludedCycles = excludedCycles;
     zipWorker->cancel.storeRelaxed(0);
 
@@ -1013,11 +1038,13 @@ void PublishDatasetWnd::onZipFinished(bool ok, const QString &zipPath, const QSt
         logLine(QString("Archive created: %1 (%2 MB).")
                 .arg(QFileInfo(zipPath).fileName())
                 .arg(QFileInfo(zipPath).size() / (1024.0 * 1024.0), 0, 'f', 1));
+        logLine("Archive location: " + zipPath);
         setStatus("Dataset packaged: " + QFileInfo(zipPath).fileName(), 100);
-        emit message("Zip measurement", "Dataset packaged:\n" + zipPath, false);
+        emit message("Success", "Dataset packaged. You can upload it now.", false);
     }
     else if(err.isEmpty())
     {
+        logLine("Zip canceled by the user.");
         setStatus("Zip canceled.", 0);
         emit readinessChanged();
     }
@@ -1025,7 +1052,9 @@ void PublishDatasetWnd::onZipFinished(bool ok, const QString &zipPath, const QSt
     {
         setStatus("Zip failed.", 0);
         emit readinessChanged();
-        emit message("Zip measurement", err, true);
+        logLine("Zip failed:");
+        for(const QString &ln : err.split('\n')) logLine("    " + ln);
+        emit message("Error", "Zip failed — see the log for details.", true);
     }
 }
 
@@ -1046,9 +1075,24 @@ void ZipWorker::process()
     else
     {
 #ifdef Q_OS_WIN
-        QString wlevel = (compressionLevel == 0) ? "NoCompression" : (compressionLevel <= 1 ? "Fastest" : "Optimal");
-        QString ps = QString("Compress-Archive -Path '%1' -DestinationPath '%2' -CompressionLevel %3 -Force").arg(folder, tmpZip, wlevel);
-        zip.start("powershell", QStringList() << "-NoProfile" << "-Command" << ps);
+        if(winTool == "tar")
+        {
+            QStringList args;
+            args << "-c" << "--format=zip" << "-f" << tmpZip;
+            for(const QString &c : excludedCycles)
+            {
+                args << ("--exclude=" + folder + "/Cycles/" + c + "/*");
+                args << ("--exclude=" + folder + "/Cycles/" + c);
+            }
+            args << folder;
+            zip.start("tar", args);
+        }
+        else
+        {
+            QString wlevel = (compressionLevel == 0) ? "NoCompression" : (compressionLevel <= 1 ? "Fastest" : "Optimal");
+            QString ps = QString("Compress-Archive -Path '%1' -DestinationPath '%2' -CompressionLevel %3 -Force").arg(folder, tmpZip, wlevel);
+            zip.start("powershell", QStringList() << "-NoProfile" << "-Command" << ps);
+        }
 #else
         QStringList args;
         args << "-r" << QString("-%1").arg(compressionLevel) << tmpZip << folder;
@@ -1063,7 +1107,7 @@ void ZipWorker::process()
 
     QString toolName = usingSeven ? "7z (multi-threaded)"
 #ifdef Q_OS_WIN
-                                  : "PowerShell Compress-Archive";
+                                  : (winTool == "tar" ? "Windows tar (bsdtar)" : "PowerShell Compress-Archive");
 #else
                                   : "zip";
 #endif
@@ -1118,9 +1162,15 @@ void ZipWorker::process()
             emit progress(sevenPct, QString("Zipping (7z multi-threaded): %1% — %2 MB written")
                           .arg(sevenPct).arg(tmpSize / (1024 * 1024)));
         else
-            emit progress(qMin(100, filesDone * 100 / totalFiles),
-                          QString("Zipping (%1/%2): %3 — %4 MB written")
-                          .arg(filesDone).arg(totalFiles).arg(lastName).arg(tmpSize / (1024 * 1024)));
+        {
+            int bytePct = (totalBytes > 0) ? (int)qMin((qint64)99, tmpSize * 100 / totalBytes) : 0;
+            int pct = qMax(bytePct, (totalFiles > 0) ? qMin(99, filesDone * 100 / totalFiles) : 0);
+            QString txt = (filesDone > 0)
+                ? QString("Zipping (%1/%2): %3 — %4 / %5 MB").arg(filesDone).arg(totalFiles).arg(lastName)
+                      .arg(tmpSize / (1024 * 1024)).arg(totalBytes / (1024 * 1024))
+                : QString("Zipping: %1 / %2 MB written").arg(tmpSize / (1024 * 1024)).arg(totalBytes / (1024 * 1024));
+            emit progress(pct, txt);
+        }
     }
 
     if(cancel.loadRelaxed())
@@ -1134,7 +1184,12 @@ void ZipWorker::process()
     {
         QString e = QString::fromUtf8(zip.readAllStandardError());
         if(QFile::exists(tmpZip)) QFile::remove(tmpZip);
-        emit finished(false, QString(), "Archiver failed:\n" + (e.isEmpty() ? QString("exit code %1").arg(zip.exitCode()) : e));
+        QString hint;
+        if(winTool == "powershell" && (e.contains("too long", Qt::CaseInsensitive) || e.contains("IOException")))
+            hint = "\n\nPowerShell Compress-Archive cannot build archives larger than 2 GB. "
+                   "Install 7-Zip (add 7z to PATH) to package this measurement.";
+        emit finished(false, QString(),
+                      "Archiver failed:\n" + (e.isEmpty() ? QString("exit code %1").arg(zip.exitCode()) : e) + hint);
         return;
     }
     if(!QFile::exists(tmpZip))
@@ -1180,17 +1235,17 @@ void PublishDatasetWnd::uploadCleanup(bool success, const QString &msg)
     if(netMgr != nullptr) { netMgr->deleteLater(); netMgr = nullptr; }
     emit uploadEnabledChanged();
 
-    logLine(msg);
+    logLine(success ? msg : ("Upload failed: " + msg));
     setStatus(msg, success ? 100 : 0);
-    if(!success) emit message("Upload failed", msg, true);
+    if(!success) emit message("Error", "Upload failed — see the log for details.", true);
 }
 
 void PublishDatasetWnd::uploadToServer(const QString &token, bool published)
 {
     if(lastZipPath.isEmpty() || !QFile::exists(lastZipPath))
-    { emit message("Upload", "Create the .zip first (Zip measurement).", true); return; }
-    if(netMgr != nullptr) { emit message("Upload", "An upload is already in progress.", false); return; }
-    if(token.trimmed().isEmpty()) { emit message("Upload", "Enter your API token first.", true); return; }
+    { logLine("Upload blocked: no .zip archive exists yet. Run Zip measurement first."); emit message("Warning", "Create the .zip first.", true); return; }
+    if(netMgr != nullptr) { emit message("Warning", "An upload is already in progress.", false); return; }
+    if(token.trimmed().isEmpty()) { logLine("Upload blocked: API token field is empty."); emit message("Warning", "Enter your API token first.", true); return; }
 
     upToken = token.trimmed();
     upPublished = published;
@@ -1200,7 +1255,8 @@ void PublishDatasetWnd::uploadToServer(const QString &token, bool published)
     if(!upFile->open(QIODevice::ReadOnly))
     {
         upFile->deleteLater(); upFile = nullptr;
-        emit message("Upload", "Cannot open the .zip file.", true);
+        logLine("Upload failed: cannot open the archive for reading: " + lastZipPath);
+        emit message("Error", "Cannot open the .zip file (see the log).", true);
         return;
     }
     upSize = upFile->size();
@@ -1348,7 +1404,7 @@ void PublishDatasetWnd::onUploadFinalizeFinished()
 
     uploadCleanup(true, "Upload complete.");
     logLine(summaryMsg);
-    emit message("Upload complete", summaryMsg, false);
+    emit message("Success", summaryMsg, false);
 }
 
 void PublishDatasetWnd::cancelOp()
