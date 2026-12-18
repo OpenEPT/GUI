@@ -1,0 +1,99 @@
+name: Windows build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          BASE="$(head -n 1 VERSION | tr -d '[:space:]')"
+          [ -n "$BASE" ] || { echo "VERSION file is empty"; exit 1; }
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/v}"
+            if [ "$TAG" != "$BASE" ]; then
+              echo "Tag v$TAG does not match VERSION file ($BASE)."
+              echo "Update VERSION and commit it before tagging."
+              exit 1
+            fi
+            echo "version=${BASE}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${BASE}-git.$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 5.15.2
+          arch: win64_msvc2019_64
+          cache: true
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build OpenEPT
+        shell: cmd
+        run: |
+          mkdir build
+          cd build
+          qmake ..\Source\OpenEPT.pro CONFIG+=release APP_VERSION=${{ steps.version.outputs.version }}
+          nmake
+
+      - name: Deploy Qt runtime
+        shell: cmd
+        run: |
+          mkdir deploy\windows\GUI_Deploy
+          copy build\release\OpenEPT.exe deploy\windows\GUI_Deploy\
+          copy libs\win\libfftw3-3.dll deploy\windows\GUI_Deploy\
+          windeployqt --release --no-translations --qmldir Source\Windows\DataAnalyzer\qml deploy\windows\GUI_Deploy\OpenEPT.exe
+
+      - name: Bundle OpenSSL
+        shell: pwsh
+        run: |
+          # Qt 5.15.2 needs OpenSSL 1.1 at runtime (libssl-1_1-x64.dll / libcrypto-1_1-x64.dll).
+          # Modern Git-for-Windows ships OpenSSL 3, so fetch pinned 1.1.1 Win64 DLLs.
+          $url = "https://download.firedaemon.com/FireDaemon-OpenSSL/openssl-1.1.1w.zip"
+          Invoke-WebRequest -Uri $url -OutFile openssl.zip -UseBasicParsing
+          Expand-Archive openssl.zip -DestinationPath openssl_dl -Force
+          $needed = @("libssl-1_1-x64.dll", "libcrypto-1_1-x64.dll")
+          foreach ($n in $needed) {
+            $hit = Get-ChildItem openssl_dl -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $hit) { throw "OpenSSL DLL not found in download: $n" }
+            Copy-Item $hit.FullName deploy\windows\GUI_Deploy\ -Force
+            Write-Host "Bundled $n from $($hit.FullName)"
+          }
+
+      - name: Create installer
+        shell: cmd
+        run: |
+          iscc /DMyAppVersion=${{ steps.version.outputs.version }} /DMyAppSourceDir=GUI_Deploy deploy\windows\OpenEPT.iss
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenEPT-windows-${{ steps.version.outputs.version }}
+          path: deploy/windows/Output/*.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: deploy/windows/Output/*.exe

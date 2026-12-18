@@ -1,0 +1,94 @@
+name: Linux build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            qtbase5-dev \
+            qtbase5-dev-tools \
+            qt5-qmake \
+            qtdeclarative5-dev \
+            qtquickcontrols2-5-dev \
+            libqt5svg5-dev \
+            libqt5opengl5-dev \
+            libqt5serialport5-dev \
+            libqt5quickcontrols2-5 \
+            qml-module-qtquick2 \
+            qml-module-qtquick-controls2 \
+            qml-module-qtquick-templates2 \
+            qml-module-qtquick-layouts \
+            qml-module-qtquick-window2 \
+            qml-module-qtquick-dialogs \
+            qml-module-qtgraphicaleffects \
+            libgl1-mesa-dev \
+            libfuse2 \
+            dpkg-dev \
+            file \
+            curl
+
+      - name: Determine version
+        id: version
+        run: |
+          BASE="$(head -n 1 VERSION | tr -d '[:space:]')"
+          [ -n "$BASE" ] || { echo "VERSION file is empty"; exit 1; }
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/v}"
+            if [ "$TAG" != "$BASE" ]; then
+              echo "Tag v$TAG does not match VERSION file ($BASE)."
+              echo "Update VERSION and commit it before tagging."
+              exit 1
+            fi
+            echo "version=${BASE}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${BASE}+git.$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build OpenEPT
+        run: |
+          mkdir -p build
+          cd build
+          qmake ../Source/OpenEPT.pro CONFIG+=release APP_VERSION="${{ steps.version.outputs.version }}"
+          make -j"$(nproc)"
+
+      - name: Create AppImage and Debian package
+        env:
+          LINUXDEPLOYQT_EXTRA_ARGS: -unsupported-allow-new-glibc -verbose=2
+        run: |
+          export QMAKE="$(qmake -query QT_INSTALL_BINS)/qmake"
+          ./deploy/linux/build_linux.sh "${{ steps.version.outputs.version }}" build/OpenEPT
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenEPT-linux-${{ steps.version.outputs.version }}
+          path: |
+            deploy/linux/output/*.AppImage
+            deploy/linux/output/*.deb
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            deploy/linux/output/*.AppImage
+            deploy/linux/output/*.deb
