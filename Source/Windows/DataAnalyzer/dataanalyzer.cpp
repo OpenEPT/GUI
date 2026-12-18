@@ -55,8 +55,8 @@ DataAnalyzer::DataAnalyzer(QWidget *parent, QString aWsDirPath) :
     QPushButton *processFilePushb = new QPushButton();
     QPushButton *deleteProfilePushb = new QPushButton();
 
-    detectedProfilesLabe    = new QLabel("Detect consumption profiles", this);
-    detectedProfilesLabe->setFixedSize(260, 30);
+    detectedProfilesLabe    = new QLabel("Consumption profile", this);
+    detectedProfilesLabe->setFixedSize(150, 30);
     detectedProfilesLabe->setFont(defaultFont);
 
     consumptionProfilesCB = new QComboBox();
@@ -67,36 +67,38 @@ DataAnalyzer::DataAnalyzer(QWidget *parent, QString aWsDirPath) :
     realoadConsumptionProfiles();
 
     reloadProfileNamesPushb->setIcon(QIcon(QPixmap(":/images/NewSet/reload.png")));
-    reloadProfileNamesPushb->setIconSize(QSize(30,30));
+    reloadProfileNamesPushb->setIconSize(QSize(18,18));
     reloadProfileNamesPushb->setToolTip("Reload consumption profiles");
     reloadProfileNamesPushb->setFixedSize(30, 30);
     connect(reloadProfileNamesPushb, SIGNAL(clicked(bool)), this, SLOT(onRealoadConsumptionProfiles()));
 
     processFilePushb->setIcon(QIcon(QPixmap(":/images/NewSet/load.png")));
-    processFilePushb->setIconSize(QSize(30,30));
+    processFilePushb->setIconSize(QSize(18,18));
     processFilePushb->setToolTip("Load selected consumption profile in a new tab");
     processFilePushb->setFixedSize(30, 30);
     connect(processFilePushb, SIGNAL(clicked(bool)), this, SLOT(onLoadConsumptionProfileData()));
 
     deleteProfilePushb->setIcon(QIcon(QPixmap(":/images/NewSet/delete.png")));
-    deleteProfilePushb->setIconSize(QSize(30,30));
+    deleteProfilePushb->setIconSize(QSize(18,18));
     deleteProfilePushb->setToolTip("Delete selected consumption profile from disk");
     deleteProfilePushb->setFixedSize(30, 30);
     connect(deleteProfilePushb, SIGNAL(clicked(bool)), this, SLOT(onDeleteConsumptionProfile()));
 
     QPushButton *browseDatasetsPushb = new QPushButton();
-    browseDatasetsPushb->setIcon(QIcon(QPixmap(":/images/NewSet/load.png")));
+    browseDatasetsPushb->setIcon(QIcon(QPixmap(":/images/NewSet/datasets.png")));
+    browseDatasetsPushb->setIconSize(QSize(18,18));
     browseDatasetsPushb->setText(" Datasets...");
+    browseDatasetsPushb->setFixedHeight(30);
     browseDatasetsPushb->setToolTip("Browse local and server datasets; download server datasets in the background");
     connect(browseDatasetsPushb, SIGNAL(clicked(bool)), this, SLOT(onOpenDatasetBrowser()));
 
     topLayout->addWidget(detectedProfilesLabe);
-    topLayout->addWidget(reloadProfileNamesPushb);
     topLayout->addWidget(consumptionProfilesCB);
+    topLayout->addWidget(reloadProfileNamesPushb);
     topLayout->addWidget(processFilePushb);
     topLayout->addWidget(deleteProfilePushb);
-    topLayout->addWidget(browseDatasetsPushb);
     topLayout->addStretch();
+    topLayout->addWidget(browseDatasetsPushb);
 
     mainLayout->addLayout(topLayout);
 
@@ -218,11 +220,11 @@ void DataAnalyzer::realoadConsumptionProfiles()
     int localCount = appendLocalProfiles();
     if(localCount == 0)
     {
-        detectedProfilesLabe->setText("No detected consumption profile");
+        detectedProfilesLabe->setText("No profile found");
     }
     else
     {
-        detectedProfilesLabe->setText("Select one consumption profile");
+        detectedProfilesLabe->setText("Consumption profile");
         consumptionProfilesCB->setEnabled(true);
     }
 }

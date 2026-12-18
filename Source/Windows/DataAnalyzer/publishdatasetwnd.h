@@ -10,10 +10,38 @@
 #include <QVariantList>
 #include <QByteArray>
 #include <QJsonObject>
+#include <QAtomicInt>
 
 class QNetworkAccessManager;
 class QNetworkReply;
 class QFile;
+class QTimer;
+class QThread;
+
+class ZipWorker : public QObject
+{
+    Q_OBJECT
+public:
+    QString     sevenZip;
+    QString     winTool;
+    QString     workingDir;
+    QString     folder;
+    QString     tmpZip;
+    QString     zipPath;
+    int         compressionLevel;
+    int         totalFiles;
+    qint64      totalBytes;
+    QStringList excludedCycles;
+    QAtomicInt  cancel;
+
+public slots:
+    void        process();
+
+signals:
+    void        progress(int percent, const QString &text);
+    void        logLine(const QString &text);
+    void        finished(bool ok, const QString &zipPath, const QString &err);
+};
 
 typedef struct
 {
@@ -36,6 +64,11 @@ class PublishDatasetWnd : public QDialog
     Q_PROPERTY(int     progressValue READ progressValue NOTIFY statusChanged)
     Q_PROPERTY(QString logText      READ logText       NOTIFY logChanged)
     Q_PROPERTY(bool    uploadEnabled READ uploadEnabled NOTIFY uploadEnabledChanged)
+    Q_PROPERTY(bool    jsonReady    READ jsonReady       NOTIFY readinessChanged)
+    Q_PROPERTY(bool    requiredComplete READ requiredComplete NOTIFY readinessChanged)
+    Q_PROPERTY(QVariantList pipeline READ pipeline        NOTIFY pipelineChanged)
+    Q_PROPERTY(bool    pipelineActive READ pipelineActive NOTIFY pipelineChanged)
+    Q_PROPERTY(bool    publishBusy  READ publishBusy      NOTIFY pipelineChanged)
     Q_PROPERTY(QString acquisitionType READ acquisitionTypeNow NOTIFY fieldsChanged)
 
 public:
@@ -46,6 +79,11 @@ public:
     int                 progressValue() const { return m_progress; }
     QString             logText() const       { return m_log; }
     bool                uploadEnabled() const { return !lastZipPath.isEmpty(); }
+    bool                jsonReady() const;
+    bool                requiredComplete() const;
+    QVariantList        pipeline() const       { return m_pipelineList; }
+    bool                pipelineActive() const { return m_pipelineActive; }
+    bool                publishBusy() const    { return m_pipeline; }
     QString             acquisitionTypeNow() const { return fieldValueConst("general", "acquisition_type"); }
 
     Q_INVOKABLE QVariantList fieldList() const;
@@ -55,9 +93,12 @@ public:
     Q_INVOKABLE void    generateJson();
     Q_INVOKABLE void    zipMeasurement();
     Q_INVOKABLE void    uploadToServer(const QString &token, bool published);
+    Q_INVOKABLE void    publishAll(const QString &token, bool published);
     Q_INVOKABLE void    cancelOp();
     Q_INVOKABLE void    setCompression(int level) { compressionLevel = level; }
     Q_INVOKABLE QString savedToken() const;
+    Q_INVOKABLE void    saveToken(const QString &token);
+    Q_INVOKABLE void    clearToken();
     Q_INVOKABLE QStringList cycleList() const { return m_allCycles; }
     Q_INVOKABLE bool    cycleSelected(const QString &name) const { return m_selectedCycles.contains(name); }
     Q_INVOKABLE void    setCycleSelected(const QString &name, bool on);
@@ -71,6 +112,8 @@ signals:
     void                statusChanged();
     void                logChanged();
     void                uploadEnabledChanged();
+    void                readinessChanged();
+    void                pipelineChanged();
     void                fieldsChanged();
     void                message(QString title, QString text, bool error);
 
@@ -78,6 +121,9 @@ private slots:
     void                onUploadInitFinished();
     void                onUploadRelayFinished();
     void                onUploadFinalizeFinished();
+    void                onZipProgress(int percent, const QString &text);
+    void                onZipLog(const QString &text);
+    void                onZipFinished(bool ok, const QString &zipPath, const QString &err);
 
 private:
     QString             measurementDir;
@@ -98,8 +144,31 @@ private:
     bool                cancelRequested;
     QString             lastZipPath;
 
+    QThread            *zipThread;
+    ZipWorker          *zipWorker;
+    bool                zipRunning;
+
+    bool                m_pipeline;
+    bool                m_pipelineActive;
+    QVariantList        m_pipelineList;
+    int                 m_stepZip;
+    int                 m_stepInit;
+    int                 m_stepSend;
+    int                 m_stepFinal;
+    int                 m_lastSendPct;
+
+    int                 pipeAdd(const QString &title, int progress);
+    void                pipeSet(int idx, int progress, const QString &title = QString());
+    void                pipelineAbort(const QString &shortMsg);
+    bool                doGenerate(bool pipeline);
+    void                launchZip(bool pipeline);
+    void                startUpload(bool pipeline);
+
     QNetworkAccessManager *netMgr;
     QNetworkReply      *currentReply;
+    QTimer             *upWatchdog;
+    qint64              upLastSent;
+    qint64              upLastProgressMs;
     QFile              *upFile;
     QByteArray          upData;
     bool                upBuffered;

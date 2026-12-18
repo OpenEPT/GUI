@@ -87,6 +87,19 @@ if [[ "${LINUXDEPLOYQT_EXTRA_ARGS}" == *-unsupported-allow-new-glibc* ]] && [ -f
     cp /usr/share/doc/libc6/copyright "${APPDIR}/usr/share/doc/libc6/copyright"
 fi
 
+# Bundle OpenSSL so HTTPS (dataset download/upload) works on hosts whose
+# system OpenSSL is missing or a different version than Qt expects.
+mkdir -p "${APPDIR}/usr/lib"
+for lib in libssl libcrypto; do
+    for cand in \
+        /usr/lib/x86_64-linux-gnu/${lib}.so.3 \
+        /usr/lib/x86_64-linux-gnu/${lib}.so.1.1 \
+        /lib/x86_64-linux-gnu/${lib}.so.3 \
+        /lib/x86_64-linux-gnu/${lib}.so.1.1; do
+        [ -f "${cand}" ] && cp -n "${cand}" "${APPDIR}/usr/lib/" || true
+    done
+done
+
 info "Building AppImage"
 
 cd "${WORK_DIR}"
