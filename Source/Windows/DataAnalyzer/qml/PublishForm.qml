@@ -365,9 +365,8 @@ Pane {
             }
             Button {
                 text: "Generate JSON"
-                enabled: publish.requiredComplete
                 ToolTip.visible: hovered && !publish.requiredComplete
-                ToolTip.text: "Fill all required (*) fields first"
+                ToolTip.text: "Required (*) fields are still empty"
                 onClicked: publish.generateJson()
             }
             Button {

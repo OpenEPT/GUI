@@ -10,11 +10,36 @@
 #include <QVariantList>
 #include <QByteArray>
 #include <QJsonObject>
+#include <QAtomicInt>
 
 class QNetworkAccessManager;
 class QNetworkReply;
 class QFile;
 class QTimer;
+class QThread;
+
+class ZipWorker : public QObject
+{
+    Q_OBJECT
+public:
+    QString     sevenZip;
+    QString     workingDir;
+    QString     folder;
+    QString     tmpZip;
+    QString     zipPath;
+    int         compressionLevel;
+    int         totalFiles;
+    QStringList excludedCycles;
+    QAtomicInt  cancel;
+
+public slots:
+    void        process();
+
+signals:
+    void        progress(int percent, const QString &text);
+    void        logLine(const QString &text);
+    void        finished(bool ok, const QString &zipPath, const QString &err);
+};
 
 typedef struct
 {
@@ -84,6 +109,9 @@ private slots:
     void                onUploadInitFinished();
     void                onUploadRelayFinished();
     void                onUploadFinalizeFinished();
+    void                onZipProgress(int percent, const QString &text);
+    void                onZipLog(const QString &text);
+    void                onZipFinished(bool ok, const QString &zipPath, const QString &err);
 
 private:
     QString             measurementDir;
@@ -103,6 +131,10 @@ private:
     bool                dirty;
     bool                cancelRequested;
     QString             lastZipPath;
+
+    QThread            *zipThread;
+    ZipWorker          *zipWorker;
+    bool                zipRunning;
 
     QNetworkAccessManager *netMgr;
     QNetworkReply      *currentReply;
