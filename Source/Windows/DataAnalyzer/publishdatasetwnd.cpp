@@ -1,6 +1,7 @@
 #include "publishdatasetwnd.h"
 
 #include <QVBoxLayout>
+#include <QIcon>
 #include <QQuickWidget>
 #include <QQmlContext>
 #include <QQmlError>
@@ -67,8 +68,11 @@ PublishDatasetWnd::PublishDatasetWnd(const QString &aMeasurementDir, QWidget *pa
     upSize = 0;
 
     setWindowTitle("Publish / Zip dataset");
+    setWindowIcon(QIcon(":/images/NewSet/datasets.png"));
+    setWindowFlags(windowFlags() | Qt::WindowMinimizeButtonHint | Qt::WindowMaximizeButtonHint);
+    setSizeGripEnabled(true);
     setAttribute(Qt::WA_DeleteOnClose, false);
-    resize(860, 840);
+    resize(900, 860);
 
     QFile file(measurementDir + "/OpenEPT.txt");
     if(file.open(QIODevice::ReadOnly | QIODevice::Text))

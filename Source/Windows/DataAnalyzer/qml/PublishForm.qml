@@ -170,8 +170,12 @@ Pane {
     }
 
     ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: 12
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: 12
+        anchors.bottomMargin: 12
+        width: Math.min(parent.width - 24, 1180)
         spacing: 10
 
         Label {
@@ -185,9 +189,9 @@ Pane {
             spacing: 8
             Label { text: "Preset:" }
             ComboBox { id: presetBox; Layout.preferredWidth: 220 }
-            Button { text: "Apply"; flat: true; onClicked: if (presetBox.currentText.length) { publish.applyPreset(presetBox.currentText) } }
-            Button { text: "Save as..."; flat: true; onClicked: savePresetDlg.open() }
-            Button { text: "Delete"; flat: true; onClicked: if (presetBox.currentText.length) { publish.deletePreset(presetBox.currentText); rebuild() } }
+            AppButton { text: "Apply"; onClicked: if (presetBox.currentText.length) { publish.applyPreset(presetBox.currentText) } }
+            AppButton { text: "Save as..."; onClicked: savePresetDlg.open() }
+            AppButton { text: "Delete"; onClicked: if (presetBox.currentText.length) { publish.deletePreset(presetBox.currentText); rebuild() } }
             Item { Layout.fillWidth: true }
         }
 
@@ -214,11 +218,13 @@ Pane {
         }
 
         ScrollView {
+            id: fieldsScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             ColumnLayout {
-                width: root.width - 40
+                width: fieldsScroll.availableWidth
                 spacing: 6
 
                 Repeater {
@@ -253,12 +259,6 @@ Pane {
                                     color: "#e07b39"
                                 }
                                 Item { Layout.fillWidth: true }
-                                Button {
-                                    visible: groupCol.grp.group === "measurement_summary"
-                                    text: "Compute statistics"
-                                    flat: true
-                                    onClicked: publish.computeStatistics()
-                                }
                             }
                         }
 
@@ -299,18 +299,18 @@ Pane {
                                     onClicked: calPopup.openFor(modelData.group, modelData.key, modelData.value)
                                 }
                             }
-                            Button {
+                            AppButton {
                                 visible: modelData.type === "date"
                                 text: "Calendar"
                                 enabled: modelData.source !== "automatic"
                                 onClicked: calPopup.openFor(modelData.group, modelData.key, modelData.value)
                             }
-                            Button {
+                            AppButton {
                                 visible: modelData.type === "image"
                                 text: "Browse..."
                                 onClicked: { imgDlg.tGroup = modelData.group; imgDlg.tKey = modelData.key; imgDlg.tMulti = false; imgDlg.open() }
                             }
-                            Button {
+                            AppButton {
                                 visible: modelData.type === "images"
                                 text: "Add..."
                                 onClicked: { imgDlg.tGroup = modelData.group; imgDlg.tKey = modelData.key; imgDlg.tMulti = true; imgDlg.open() }
@@ -379,6 +379,18 @@ Pane {
                             }
                         }
                         }
+
+                        RowLayout {
+                            visible: groupCol.grp.group === "measurement_summary"
+                                     && root.expanded[groupCol.grp.group] !== false
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            Item { Layout.fillWidth: true }
+                            AppButton {
+                                text: "Compute statistics"
+                                onClicked: publish.computeStatistics()
+                            }
+                        }
                     }
                 }
             }
@@ -396,36 +408,7 @@ Pane {
                 from: 0; to: 100
                 value: publish.progressValue < 0 ? 0 : publish.progressValue
             }
-            Button { text: "Cancel"; flat: true; onClicked: publish.cancelOp() }
-        }
-
-        // Action bar
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            Item { Layout.fillWidth: true }
-            Label { text: "Compression:" }
-            ComboBox {
-                id: compBox
-                Layout.preferredWidth: 180
-                property var levels: [9, 6, 1, 0]
-                model: ["Smallest (max)", "Normal", "Fast", "Store"]
-                currentIndex: 0
-                onActivated: publish.setCompression(levels[index])
-            }
-            Button {
-                text: "Generate JSON"
-                ToolTip.visible: hovered && !publish.requiredComplete
-                ToolTip.text: "Required (*) fields are still empty"
-                onClicked: publish.generateJson()
-            }
-            Button {
-                text: "Zip"
-                enabled: publish.jsonReady
-                ToolTip.visible: hovered && !publish.jsonReady
-                ToolTip.text: "Generate the JSON first"
-                onClicked: publish.zipMeasurement()
-            }
+            AppButton { text: "Cancel"; onClicked: publish.cancelOp() }
         }
 
         // Upload bar
@@ -458,9 +441,9 @@ Pane {
                 ToolTip.text: "Off: uploads as a private draft visible only to you.\nOn: requests public listing — a reviewer approves it before it appears publicly."
                 MouseArea { id: helpMouse; anchors.fill: parent; hoverEnabled: true }
             }
-            Button {
+            AppButton {
                 text: "Upload to server"
-                highlighted: true
+                font.bold: true
                 enabled: !publish.publishBusy
                 ToolTip.visible: hovered
                 ToolTip.text: "Generates the JSON, zips with max compression, then uploads — all in one step"
@@ -479,65 +462,68 @@ Pane {
             padding: 8
             background: Rectangle { color: "#faf6f2"; border.color: "#e4d8cd"; radius: 6 }
             ColumnLayout {
+                id: pipeCol
                 anchors.fill: parent
                 spacing: 4
+
+                property var cur: (publish.pipeline && publish.pipeline.length)
+                                  ? publish.pipeline[publish.pipeline.length - 1] : null
+                property int curProgress: cur ? cur.progress : -1
 
                 RowLayout {
                     Layout.fillWidth: true
                     Label { text: "Publishing"; font.bold: true; font.pixelSize: 12; color: "#e07b39" }
                     Item { Layout.fillWidth: true }
-                    Button { text: "Cancel"; flat: true; visible: publish.publishBusy; onClicked: publish.cancelOp() }
+                    AppButton { text: "Cancel"; visible: publish.publishBusy; onClicked: publish.cancelOp() }
                 }
 
-                Repeater {
-                    model: publish.pipeline
-                    delegate: RowLayout {
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    visible: pipeCol.cur !== null
+
+                    // status icon: done / error / active-spinner
+                    Item {
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
+                        Label {
+                            anchors.centerIn: parent
+                            visible: pipeCol.curProgress === 100
+                            text: "✓"; color: "#2e7d32"; font.bold: true; font.pixelSize: 14
+                        }
+                        Label {
+                            anchors.centerIn: parent
+                            visible: pipeCol.curProgress === -2
+                            text: "✗"; color: "#c62828"; font.bold: true; font.pixelSize: 14
+                        }
+                        BusyIndicator {
+                            anchors.fill: parent
+                            running: pipeCol.curProgress !== 100 && pipeCol.curProgress !== -2
+                            visible: running
+                        }
+                    }
+
+                    Label {
+                        text: pipeCol.cur ? pipeCol.cur.title : ""
+                        Layout.preferredWidth: 290
+                        elide: Text.ElideRight
+                        color: pipeCol.curProgress === -2 ? "#c62828" : "#1f2a37"
+                        font.pixelSize: 12
+                    }
+                    ProgressBar {
                         Layout.fillWidth: true
-                        spacing: 10
-
-                        // status icon: done / error / active-spinner
-                        Item {
-                            Layout.preferredWidth: 20
-                            Layout.preferredHeight: 20
-                            Label {
-                                anchors.centerIn: parent
-                                visible: modelData.progress === 100
-                                text: "✓"; color: "#2e7d32"; font.bold: true; font.pixelSize: 14
-                            }
-                            Label {
-                                anchors.centerIn: parent
-                                visible: modelData.progress === -2
-                                text: "✗"; color: "#c62828"; font.bold: true; font.pixelSize: 14
-                            }
-                            BusyIndicator {
-                                anchors.fill: parent
-                                running: modelData.progress !== 100 && modelData.progress !== -2
-                                visible: running
-                            }
-                        }
-
-                        Label {
-                            text: modelData.title
-                            Layout.preferredWidth: 290
-                            elide: Text.ElideRight
-                            color: modelData.progress === -2 ? "#c62828" : "#1f2a37"
-                            font.pixelSize: 12
-                        }
-                        ProgressBar {
-                            Layout.fillWidth: true
-                            indeterminate: modelData.progress === -1
-                            from: 0; to: 100
-                            value: modelData.progress >= 0 ? modelData.progress : 0
-                        }
-                        Label {
-                            text: modelData.progress === 100 ? "100%"
-                                : modelData.progress === -2 ? "error"
-                                : modelData.progress >= 0 ? (modelData.progress + "%") : ""
-                            Layout.preferredWidth: 42
-                            horizontalAlignment: Text.AlignRight
-                            color: "#5b6572"
-                            font.pixelSize: 11
-                        }
+                        indeterminate: pipeCol.curProgress === -1
+                        from: 0; to: 100
+                        value: pipeCol.curProgress >= 0 ? pipeCol.curProgress : 0
+                    }
+                    Label {
+                        text: pipeCol.curProgress === 100 ? "100%"
+                            : pipeCol.curProgress === -2 ? "error"
+                            : pipeCol.curProgress >= 0 ? (pipeCol.curProgress + "%") : ""
+                        Layout.preferredWidth: 42
+                        horizontalAlignment: Text.AlignRight
+                        color: "#5b6572"
+                        font.pixelSize: 11
                     }
                 }
             }
@@ -548,7 +534,7 @@ Pane {
             Layout.fillWidth: true
             Label { text: "Log"; color: "#5b6572"; font.pixelSize: 11 }
             Item { Layout.fillWidth: true }
-            Button { text: "Copy log"; flat: true; onClicked: { logArea.selectAll(); logArea.copy(); logArea.deselect() } }
+            AppButton { text: "Copy log"; onClicked: { logArea.selectAll(); logArea.copy(); logArea.deselect() } }
         }
         ScrollView {
             Layout.fillWidth: true
