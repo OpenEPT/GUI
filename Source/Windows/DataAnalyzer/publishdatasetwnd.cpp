@@ -163,6 +163,16 @@ QString PublishDatasetWnd::savedToken() const
     return QSettings().value("publish/apiToken").toString();
 }
 
+void PublishDatasetWnd::saveToken(const QString &token)
+{
+    QSettings().setValue("publish/apiToken", token.trimmed());
+}
+
+void PublishDatasetWnd::clearToken()
+{
+    QSettings().remove("publish/apiToken");
+}
+
 void PublishDatasetWnd::setCycleSelected(const QString &name, bool on)
 {
     if(!m_cycleSelectionAvailable) return;
@@ -886,7 +896,7 @@ void PublishDatasetWnd::zipMeasurement()
     QString folder = dirInfo.fileName();
     QString zipName = folder + ".zip";
     QString zipPath = measurementDir + "/" + zipName;
-    QString tmpZip = parent + "/." + folder + ".openept.part.zip";
+    QString tmpZip = parent + "/" + folder + ".openept-part.zip";
 
     if(QFile::exists(zipPath)) QFile::remove(zipPath);
     if(QFile::exists(tmpZip)) QFile::remove(tmpZip);
@@ -1059,6 +1069,7 @@ void ZipWorker::process()
 #endif
     emit logLine(QString("Zipping %1 (%2 files) with %3, level %4...")
                  .arg(folder).arg(totalFiles).arg(toolName).arg(compressionLevel));
+    emit logLine("Archive target: " + tmpZip);
 
     if(!zip.waitForStarted(5000))
     {
@@ -1128,7 +1139,12 @@ void ZipWorker::process()
     }
     if(!QFile::exists(tmpZip))
     {
-        emit finished(false, QString(), "The archiver reported success but produced no file.");
+        QString e = QString::fromUtf8(zip.readAllStandardError());
+        QString tail = QString::fromUtf8(outBuf.right(300));
+        emit finished(false, QString(),
+                      "The archiver reported success but produced no file at:\n" + tmpZip
+                      + (e.isEmpty() ? QString() : "\n\nstderr:\n" + e)
+                      + (tail.isEmpty() ? QString() : "\n\nlast output:\n" + tail));
         return;
     }
 
@@ -1197,7 +1213,6 @@ void PublishDatasetWnd::uploadToServer(const QString &token, bool published)
     }
 
     netMgr = new QNetworkAccessManager(this);
-    QSettings().setValue("publish/apiToken", upToken);
 
     logLine(QString("Step 1/3: reserving upload slot on %1 ...").arg(PUBLISH_BASE_URL));
     setStatus("Upload 1/3: reserving upload slot...", -1);

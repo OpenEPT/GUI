@@ -12,6 +12,7 @@ Pane {
     Material.primary: "#e07b39"
 
     property var fieldModel: []
+    property bool advanced: false
 
     function localPath(u) { return decodeURIComponent(("" + u).replace("file://", "")); }
 
@@ -22,6 +23,7 @@ Pane {
         for (var i = 0; i < all.length; i++) {
             var f = all[i];
             if (!f.applies) continue;
+            if (!root.advanced && !f.required) continue;
             f.newGroup = (f.group !== lastGroup);
             lastGroup = f.group;
             out.push(f);
@@ -181,6 +183,18 @@ Pane {
             anchors.centerIn: Overlay.overlay
             TextField { id: presetName; placeholderText: "Preset name"; width: 260 }
             onAccepted: { if (presetName.text.length) { publish.savePreset(presetName.text); presetName.text = ""; rebuild() } }
+        }
+
+        TabBar {
+            id: modeTabs
+            Layout.fillWidth: true
+            currentIndex: root.advanced ? 1 : 0
+            onCurrentIndexChanged: {
+                var adv = (currentIndex === 1)
+                if (adv !== root.advanced) { root.advanced = adv; root.rebuild() }
+            }
+            TabButton { text: "Basic" }
+            TabButton { text: "Advanced" }
         }
 
         ScrollView {
@@ -388,13 +402,26 @@ Pane {
                 placeholderText: "API token"
                 echoMode: TextInput.Password
                 text: publish.savedToken()
+                onEditingFinished: if (rememberToken.checked) publish.saveToken(text)
+            }
+            CheckBox {
+                id: rememberToken
+                text: "Remember token"
+                checked: publish.savedToken().length > 0
+                onToggled: {
+                    if (checked) publish.saveToken(tokenField.text)
+                    else publish.clearToken()
+                }
             }
             Switch { id: publishSwitch; text: "Request to publish publicly" }
             Button {
                 text: "Upload to server"
                 highlighted: true
                 enabled: publish.uploadEnabled
-                onClicked: publish.uploadToServer(tokenField.text, publishSwitch.checked)
+                onClicked: {
+                    if (rememberToken.checked) publish.saveToken(tokenField.text)
+                    publish.uploadToServer(tokenField.text, publishSwitch.checked)
+                }
             }
             Item { Layout.fillWidth: true }
         }
