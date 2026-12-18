@@ -449,7 +449,6 @@ void DatasetBrowserWnd::startDownload(const dataset_row_t &r)
     if(!token.isEmpty()) req.setRawHeader("Authorization", "Bearer " + token.toUtf8());
     req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     req.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
-    req.setRawHeader("Expect", "");
 
     dlClock->restart();
     dlLastMs = 0;

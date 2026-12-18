@@ -14,6 +14,7 @@
 class QNetworkAccessManager;
 class QNetworkReply;
 class QFile;
+class QTimer;
 
 typedef struct
 {
@@ -100,6 +101,9 @@ private:
 
     QNetworkAccessManager *netMgr;
     QNetworkReply      *currentReply;
+    QTimer             *upWatchdog;
+    qint64              upLastSent;
+    qint64              upLastProgressMs;
     QFile              *upFile;
     QByteArray          upData;
     bool                upBuffered;

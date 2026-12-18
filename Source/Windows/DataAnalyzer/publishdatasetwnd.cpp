@@ -27,6 +27,7 @@
 #include <QUrlQuery>
 #include <QDateTime>
 #include <QTime>
+#include <QTimer>
 #include <QVariantMap>
 #include <QApplication>
 #include <algorithm>
@@ -46,6 +47,9 @@ PublishDatasetWnd::PublishDatasetWnd(const QString &aMeasurementDir, QWidget *pa
     cancelRequested = false;
     netMgr = nullptr;
     currentReply = nullptr;
+    upWatchdog = nullptr;
+    upLastSent = 0;
+    upLastProgressMs = 0;
     upFile = nullptr;
     upBuffered = false;
     upPublished = false;
@@ -1016,6 +1020,7 @@ QString PublishDatasetWnd::replyError(QNetworkReply *reply, int status, const QB
 
 void PublishDatasetWnd::uploadCleanup(bool success, const QString &msg)
 {
+    if(upWatchdog) upWatchdog->stop();
     if(upFile != nullptr) { upFile->close(); upFile->deleteLater(); upFile = nullptr; }
     upData.clear();
     currentReply = nullptr;
@@ -1091,13 +1096,38 @@ void PublishDatasetWnd::onUploadInitFinished()
     relayReq.setRawHeader("Authorization", "Bearer " + upToken.toUtf8());
     relayReq.setHeader(QNetworkRequest::ContentTypeHeader, "application/zip");
     relayReq.setHeader(QNetworkRequest::ContentLengthHeader, upSize);
-    relayReq.setRawHeader("Expect", "");
     relayReq.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
 
+    logLine(QString("Sending %1 (%2 mode, %3 MB)...").arg(upFileName).arg(upBuffered ? "buffered" : "streamed").arg(upSize / (1024 * 1024)));
     currentReply = upBuffered ? netMgr->post(relayReq, upData) : netMgr->post(relayReq, upFile);
+
+    upLastSent = -1;
+    upLastProgressMs = QDateTime::currentMSecsSinceEpoch();
+    if(upWatchdog == nullptr)
+    {
+        upWatchdog = new QTimer(this);
+        upWatchdog->setInterval(5000);
+        connect(upWatchdog, &QTimer::timeout, this, [this](){
+            if(currentReply == nullptr) { upWatchdog->stop(); return; }
+            qint64 idle = QDateTime::currentMSecsSinceEpoch() - upLastProgressMs;
+            if(idle > 45000)
+            {
+                upWatchdog->stop();
+                QString why = (upLastSent <= 0)
+                    ? "the upload never started sending data — likely a proxy, firewall or antivirus blocking the HTTPS POST, or the network blocks large uploads"
+                    : "the transfer stalled mid-way";
+                logLine("Upload stalled: " + why);
+                if(currentReply) currentReply->abort();
+            }
+        });
+    }
+    upWatchdog->start();
+
     connect(currentReply, &QNetworkReply::uploadProgress, this, [this](qint64 sent, qint64 total){
+        if(sent != upLastSent) { upLastSent = sent; upLastProgressMs = QDateTime::currentMSecsSinceEpoch(); }
         if(total <= 0) return;
         int pct = (int)(sent * 100 / total);
+        if(sent >= total && upWatchdog) upWatchdog->stop();
         if(sent >= total) setStatus(QString("Upload 2/3: %1 sent — server validating/relaying...").arg(upFileName), -1);
         else setStatus(QString("Upload 2/3: %1 / %2 MB (%3%)").arg(sent / (1024 * 1024)).arg(total / (1024 * 1024)).arg(pct), pct);
     });
@@ -1106,6 +1136,7 @@ void PublishDatasetWnd::onUploadInitFinished()
 
 void PublishDatasetWnd::onUploadRelayFinished()
 {
+    if(upWatchdog) upWatchdog->stop();
     QNetworkReply *reply = currentReply;
     if(reply == nullptr) return;
     int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
