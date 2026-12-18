@@ -11,25 +11,34 @@ Pane {
     Material.accent: "#e07b39"
     Material.primary: "#e07b39"
 
-    property var fieldModel: []
+    property var groupModel: []
     property bool advanced: false
+    property var expanded: ({})
 
     function localPath(u) { return decodeURIComponent(("" + u).replace("file://", "")); }
 
     function rebuild() {
         var all = publish.fieldList();
-        var out = [];
-        var lastGroup = "";
+        var groups = [];
+        var byGroup = {};
         for (var i = 0; i < all.length; i++) {
             var f = all[i];
             if (!f.applies) continue;
             if (!root.advanced && !f.required) continue;
-            f.newGroup = (f.group !== lastGroup);
-            lastGroup = f.group;
-            out.push(f);
+            if (!byGroup[f.group]) {
+                byGroup[f.group] = { group: f.group, label: ("" + f.group).replace(/_/g, " ").toUpperCase(), fields: [] };
+                groups.push(byGroup[f.group]);
+            }
+            byGroup[f.group].fields.push(f);
         }
-        fieldModel = out;
+        groupModel = groups;
         presetBox.model = publish.presetList();
+    }
+
+    function toggleGroup(g) {
+        var e = root.expanded;
+        e[g] = (e[g] === false);
+        root.expanded = Object.assign({}, e);
     }
 
     Component.onCompleted: rebuild()
@@ -213,32 +222,50 @@ Pane {
                 spacing: 6
 
                 Repeater {
-                    model: root.fieldModel
+                    model: root.groupModel
                     delegate: ColumnLayout {
+                        id: groupCol
+                        property var grp: modelData
                         Layout.fillWidth: true
                         spacing: 4
 
-                        RowLayout {
-                            visible: modelData.newGroup
+                        Rectangle {
                             Layout.fillWidth: true
-                            Layout.topMargin: 10
-                            spacing: 10
-                            Label {
-                                text: ("" + modelData.group).replace(/_/g, " ").toUpperCase()
-                                font.bold: true
-                                font.pixelSize: 13
-                                color: "#e07b39"
+                            Layout.topMargin: 8
+                            Layout.preferredHeight: 30
+                            radius: 4
+                            color: hdrMouse.containsMouse ? "#f3e7dc" : "#faf4ee"
+                            MouseArea {
+                                id: hdrMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                onClicked: root.toggleGroup(groupCol.grp.group)
                             }
-                            Button {
-                                visible: modelData.group === "measurement_summary"
-                                text: "Compute statistics"
-                                flat: true
-                                onClicked: publish.computeStatistics()
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                spacing: 8
+                                Label {
+                                    text: (root.expanded[groupCol.grp.group] !== false ? "▾  " : "▸  ") + groupCol.grp.label
+                                    font.bold: true
+                                    font.pixelSize: 13
+                                    color: "#e07b39"
+                                }
+                                Item { Layout.fillWidth: true }
+                                Button {
+                                    visible: groupCol.grp.group === "measurement_summary"
+                                    text: "Compute statistics"
+                                    flat: true
+                                    onClicked: publish.computeStatistics()
+                                }
                             }
-                            Item { Layout.fillWidth: true }
                         }
 
-                        RowLayout {
+                        Repeater {
+                            model: groupCol.grp.fields
+                            delegate: RowLayout {
+                            visible: root.expanded[groupCol.grp.group] !== false
                             Layout.fillWidth: true
                             spacing: 8
                             Label {
@@ -351,15 +378,17 @@ Pane {
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
         }
 
-        // Status + progress + cancel
+        // Status + progress + cancel (hidden while the pipeline panel is shown)
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
+            visible: !publish.pipelineActive
             Label { text: publish.statusText; Layout.fillWidth: true; elide: Text.ElideRight; color: "#1f2a37" }
             ProgressBar {
                 Layout.preferredWidth: 220
@@ -421,6 +450,14 @@ Pane {
                 }
             }
             Switch { id: publishSwitch; text: "Request to publish publicly" }
+            Label {
+                text: "ⓘ"
+                color: "#e07b39"
+                font.pixelSize: 15
+                ToolTip.visible: helpMouse.containsMouse
+                ToolTip.text: "Off: uploads as a private draft visible only to you.\nOn: requests public listing — a reviewer approves it before it appears publicly."
+                MouseArea { id: helpMouse; anchors.fill: parent; hoverEnabled: true }
+            }
             Button {
                 text: "Upload to server"
                 highlighted: true
@@ -444,26 +481,58 @@ Pane {
             ColumnLayout {
                 anchors.fill: parent
                 spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: "Publishing"; font.bold: true; font.pixelSize: 12; color: "#e07b39" }
+                    Item { Layout.fillWidth: true }
+                    Button { text: "Cancel"; flat: true; visible: publish.publishBusy; onClicked: publish.cancelOp() }
+                }
+
                 Repeater {
                     model: publish.pipeline
                     delegate: RowLayout {
                         Layout.fillWidth: true
                         spacing: 10
+
+                        // status icon: done / error / active-spinner
+                        Item {
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
+                            Label {
+                                anchors.centerIn: parent
+                                visible: modelData.progress === 100
+                                text: "✓"; color: "#2e7d32"; font.bold: true; font.pixelSize: 14
+                            }
+                            Label {
+                                anchors.centerIn: parent
+                                visible: modelData.progress === -2
+                                text: "✗"; color: "#c62828"; font.bold: true; font.pixelSize: 14
+                            }
+                            BusyIndicator {
+                                anchors.fill: parent
+                                running: modelData.progress !== 100 && modelData.progress !== -2
+                                visible: running
+                            }
+                        }
+
                         Label {
                             text: modelData.title
-                            Layout.preferredWidth: 300
+                            Layout.preferredWidth: 290
                             elide: Text.ElideRight
-                            color: "#1f2a37"
+                            color: modelData.progress === -2 ? "#c62828" : "#1f2a37"
                             font.pixelSize: 12
                         }
                         ProgressBar {
                             Layout.fillWidth: true
-                            indeterminate: modelData.progress < 0
+                            indeterminate: modelData.progress === -1
                             from: 0; to: 100
-                            value: modelData.progress < 0 ? 0 : modelData.progress
+                            value: modelData.progress >= 0 ? modelData.progress : 0
                         }
                         Label {
-                            text: modelData.progress < 0 ? "•••" : (modelData.progress + "%")
+                            text: modelData.progress === 100 ? "100%"
+                                : modelData.progress === -2 ? "error"
+                                : modelData.progress >= 0 ? (modelData.progress + "%") : ""
                             Layout.preferredWidth: 42
                             horizontalAlignment: Text.AlignRight
                             color: "#5b6572"

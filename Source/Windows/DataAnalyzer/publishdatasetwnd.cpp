@@ -908,6 +908,7 @@ bool PublishDatasetWnd::doGenerate(bool pipeline)
     {
         setStatus("Generate JSON failed.", 0);
         logLine("Generate JSON failed: cannot open " + measurementDir + "/" + PUBLISH_METADATA_FILE + " for writing (permissions?).");
+        if(pipeline) pipeSet(s3, -2);
         emit message("Error", "Unable to write metadata.json (see the log).", true);
         return false;
     }
@@ -1153,7 +1154,7 @@ void PublishDatasetWnd::onZipFinished(bool ok, const QString &zipPath, const QSt
         emit readinessChanged();
         logLine("Zip failed:");
         for(const QString &ln : err.split('\n')) logLine("    " + ln);
-        if(m_pipeline) pipelineAbort("Zip failed — see the log for details.");
+        if(m_pipeline) { pipeSet(m_stepZip, -2); pipelineAbort("Zip failed — see the log for details."); }
         else emit message("Error", "Zip failed — see the log for details.", true);
     }
 }
@@ -1338,6 +1339,11 @@ void PublishDatasetWnd::uploadCleanup(bool success, const QString &msg)
     logLine(success ? msg : ("Upload failed: " + msg));
     setStatus(msg, success ? 100 : 0);
     if(!success) emit message("Error", "Upload failed — see the log for details.", true);
+    if(!success && m_pipeline)
+    {
+        int idx = (m_stepFinal >= 0) ? m_stepFinal : (m_stepSend >= 0 ? m_stepSend : m_stepInit);
+        pipeSet(idx, -2);
+    }
     m_pipeline = false;
     emit pipelineChanged();
 }
