@@ -424,13 +424,54 @@ Pane {
             Button {
                 text: "Upload to server"
                 highlighted: true
-                enabled: publish.uploadEnabled
+                enabled: !publish.publishBusy
+                ToolTip.visible: hovered
+                ToolTip.text: "Generates the JSON, zips with max compression, then uploads — all in one step"
                 onClicked: {
                     if (rememberToken.checked) publish.saveToken(tokenField.text)
-                    publish.uploadToServer(tokenField.text, publishSwitch.checked)
+                    publish.publishAll(tokenField.text, publishSwitch.checked)
                 }
             }
             Item { Layout.fillWidth: true }
+        }
+
+        // Publish pipeline — appears after clicking "Upload to server"
+        Frame {
+            Layout.fillWidth: true
+            visible: publish.pipelineActive
+            padding: 8
+            background: Rectangle { color: "#faf6f2"; border.color: "#e4d8cd"; radius: 6 }
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 4
+                Repeater {
+                    model: publish.pipeline
+                    delegate: RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Label {
+                            text: modelData.title
+                            Layout.preferredWidth: 300
+                            elide: Text.ElideRight
+                            color: "#1f2a37"
+                            font.pixelSize: 12
+                        }
+                        ProgressBar {
+                            Layout.fillWidth: true
+                            indeterminate: modelData.progress < 0
+                            from: 0; to: 100
+                            value: modelData.progress < 0 ? 0 : modelData.progress
+                        }
+                        Label {
+                            text: modelData.progress < 0 ? "•••" : (modelData.progress + "%")
+                            Layout.preferredWidth: 42
+                            horizontalAlignment: Text.AlignRight
+                            color: "#5b6572"
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+            }
         }
 
         // Log

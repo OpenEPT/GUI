@@ -66,6 +66,9 @@ class PublishDatasetWnd : public QDialog
     Q_PROPERTY(bool    uploadEnabled READ uploadEnabled NOTIFY uploadEnabledChanged)
     Q_PROPERTY(bool    jsonReady    READ jsonReady       NOTIFY readinessChanged)
     Q_PROPERTY(bool    requiredComplete READ requiredComplete NOTIFY readinessChanged)
+    Q_PROPERTY(QVariantList pipeline READ pipeline        NOTIFY pipelineChanged)
+    Q_PROPERTY(bool    pipelineActive READ pipelineActive NOTIFY pipelineChanged)
+    Q_PROPERTY(bool    publishBusy  READ publishBusy      NOTIFY pipelineChanged)
     Q_PROPERTY(QString acquisitionType READ acquisitionTypeNow NOTIFY fieldsChanged)
 
 public:
@@ -78,6 +81,9 @@ public:
     bool                uploadEnabled() const { return !lastZipPath.isEmpty(); }
     bool                jsonReady() const;
     bool                requiredComplete() const;
+    QVariantList        pipeline() const       { return m_pipelineList; }
+    bool                pipelineActive() const { return m_pipelineActive; }
+    bool                publishBusy() const    { return m_pipeline; }
     QString             acquisitionTypeNow() const { return fieldValueConst("general", "acquisition_type"); }
 
     Q_INVOKABLE QVariantList fieldList() const;
@@ -87,6 +93,7 @@ public:
     Q_INVOKABLE void    generateJson();
     Q_INVOKABLE void    zipMeasurement();
     Q_INVOKABLE void    uploadToServer(const QString &token, bool published);
+    Q_INVOKABLE void    publishAll(const QString &token, bool published);
     Q_INVOKABLE void    cancelOp();
     Q_INVOKABLE void    setCompression(int level) { compressionLevel = level; }
     Q_INVOKABLE QString savedToken() const;
@@ -106,6 +113,7 @@ signals:
     void                logChanged();
     void                uploadEnabledChanged();
     void                readinessChanged();
+    void                pipelineChanged();
     void                fieldsChanged();
     void                message(QString title, QString text, bool error);
 
@@ -139,6 +147,22 @@ private:
     QThread            *zipThread;
     ZipWorker          *zipWorker;
     bool                zipRunning;
+
+    bool                m_pipeline;
+    bool                m_pipelineActive;
+    QVariantList        m_pipelineList;
+    int                 m_stepZip;
+    int                 m_stepInit;
+    int                 m_stepSend;
+    int                 m_stepFinal;
+    int                 m_lastSendPct;
+
+    int                 pipeAdd(const QString &title, int progress);
+    void                pipeSet(int idx, int progress, const QString &title = QString());
+    void                pipelineAbort(const QString &shortMsg);
+    bool                doGenerate(bool pipeline);
+    void                launchZip(bool pipeline);
+    void                startUpload(bool pipeline);
 
     QNetworkAccessManager *netMgr;
     QNetworkReply      *currentReply;
