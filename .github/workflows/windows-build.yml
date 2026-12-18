@@ -67,24 +67,17 @@ jobs:
       - name: Bundle OpenSSL
         shell: pwsh
         run: |
-          # Qt 5.15 needs OpenSSL 1.1 at runtime (libssl-1_1-x64.dll / libcrypto-1_1-x64.dll).
-          # Git for Windows ships these on every GitHub windows runner.
+          # Qt 5.15.2 needs OpenSSL 1.1 at runtime (libssl-1_1-x64.dll / libcrypto-1_1-x64.dll).
+          # Modern Git-for-Windows ships OpenSSL 3, so fetch pinned 1.1.1 Win64 DLLs.
+          $url = "https://download.firedaemon.com/FireDaemon-OpenSSL/openssl-1.1.1w.zip"
+          Invoke-WebRequest -Uri $url -OutFile openssl.zip -UseBasicParsing
+          Expand-Archive openssl.zip -DestinationPath openssl_dl -Force
           $needed = @("libssl-1_1-x64.dll", "libcrypto-1_1-x64.dll")
-          $dirs = @(
-            "C:\Program Files\Git\mingw64\bin",
-            "C:\Program Files\Git\usr\bin",
-            "C:\Strawberry\c\bin"
-          )
           foreach ($n in $needed) {
-            $src = $null
-            foreach ($d in $dirs) { $p = Join-Path $d $n; if (Test-Path $p) { $src = $p; break } }
-            if (-not $src) {
-              $hit = Get-ChildItem "C:\Program Files\Git" -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($hit) { $src = $hit.FullName }
-            }
-            if (-not $src) { throw "OpenSSL DLL not found on runner: $n" }
-            Copy-Item $src deploy\windows\GUI_Deploy\ -Force
-            Write-Host "Bundled $n from $src"
+            $hit = Get-ChildItem openssl_dl -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $hit) { throw "OpenSSL DLL not found in download: $n" }
+            Copy-Item $hit.FullName deploy\windows\GUI_Deploy\ -Force
+            Write-Host "Bundled $n from $($hit.FullName)"
           }
 
       - name: Create installer
