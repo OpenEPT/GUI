@@ -37,6 +37,8 @@ class PublishDatasetWnd : public QDialog
     Q_PROPERTY(int     progressValue READ progressValue NOTIFY statusChanged)
     Q_PROPERTY(QString logText      READ logText       NOTIFY logChanged)
     Q_PROPERTY(bool    uploadEnabled READ uploadEnabled NOTIFY uploadEnabledChanged)
+    Q_PROPERTY(bool    jsonReady    READ jsonReady       NOTIFY readinessChanged)
+    Q_PROPERTY(bool    requiredComplete READ requiredComplete NOTIFY readinessChanged)
     Q_PROPERTY(QString acquisitionType READ acquisitionTypeNow NOTIFY fieldsChanged)
 
 public:
@@ -47,6 +49,8 @@ public:
     int                 progressValue() const { return m_progress; }
     QString             logText() const       { return m_log; }
     bool                uploadEnabled() const { return !lastZipPath.isEmpty(); }
+    bool                jsonReady() const;
+    bool                requiredComplete() const;
     QString             acquisitionTypeNow() const { return fieldValueConst("general", "acquisition_type"); }
 
     Q_INVOKABLE QVariantList fieldList() const;
@@ -72,6 +76,7 @@ signals:
     void                statusChanged();
     void                logChanged();
     void                uploadEnabledChanged();
+    void                readinessChanged();
     void                fieldsChanged();
     void                message(QString title, QString text, bool error);
 

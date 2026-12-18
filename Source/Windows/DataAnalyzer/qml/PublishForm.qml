@@ -68,6 +68,89 @@ Pane {
         }
     }
 
+    Popup {
+        id: calPopup
+        modal: true
+        dim: true
+        focus: true
+        anchors.centerIn: Overlay.overlay
+        padding: 12
+        width: 300
+
+        property string tGroup
+        property string tKey
+        property int yy: 2026
+        property int mm: 0
+        readonly property var monthNames: ["January","February","March","April","May","June",
+                                           "July","August","September","October","November","December"]
+
+        function pad(n) { return (n < 10 ? "0" : "") + n }
+        function cells() {
+            var first = new Date(yy, mm, 1)
+            var offset = (first.getDay() + 6) % 7
+            var dim = new Date(yy, mm + 1, 0).getDate()
+            var arr = []
+            for (var i = 0; i < offset; i++) arr.push(0)
+            for (var d = 1; d <= dim; d++) arr.push(d)
+            return arr
+        }
+        function openFor(g, k, val) {
+            tGroup = g; tKey = k
+            var m = ("" + val).match(/(\d{4})-(\d{2})-(\d{2})/)
+            if (m) { yy = parseInt(m[1]); mm = parseInt(m[2]) - 1 }
+            else { var now = new Date(); yy = now.getFullYear(); mm = now.getMonth() }
+            dayRepeater.model = cells()
+            open()
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                Button { text: "◀"; flat: true; onClicked: { if (calPopup.mm === 0) { calPopup.mm = 11; calPopup.yy-- } else calPopup.mm--; dayRepeater.model = calPopup.cells() } }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    font.bold: true
+                    color: "#1f2a37"
+                    text: calPopup.monthNames[calPopup.mm] + " " + calPopup.yy
+                }
+                Button { text: "▶"; flat: true; onClicked: { if (calPopup.mm === 11) { calPopup.mm = 0; calPopup.yy++ } else calPopup.mm++; dayRepeater.model = calPopup.cells() } }
+            }
+            Grid {
+                Layout.alignment: Qt.AlignHCenter
+                columns: 7
+                spacing: 2
+                Repeater {
+                    model: ["Mo","Tu","We","Th","Fr","Sa","Su"]
+                    delegate: Label {
+                        width: 36
+                        horizontalAlignment: Text.AlignHCenter
+                        font.pixelSize: 11
+                        color: "#9aa4b0"
+                        text: modelData
+                    }
+                }
+                Repeater {
+                    id: dayRepeater
+                    delegate: Button {
+                        width: 36; height: 32
+                        flat: true
+                        visible: modelData > 0
+                        text: modelData > 0 ? modelData : ""
+                        onClicked: {
+                            publish.setFieldValue(calPopup.tGroup, calPopup.tKey,
+                                                  calPopup.yy + "-" + calPopup.pad(calPopup.mm + 1) + "-" + calPopup.pad(modelData))
+                            calPopup.close()
+                            root.rebuild()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 12
@@ -144,15 +227,35 @@ Pane {
                                 color: "#5b6572"
                             }
 
-                            // string / number / int / date / array / image / images
+                            // string / number / int / array / image / images
                             TextField {
-                                visible: ["string","number","int","date","array","image","images"].indexOf(modelData.type) >= 0
+                                visible: ["string","number","int","array","image","images"].indexOf(modelData.type) >= 0
                                 Layout.fillWidth: true
                                 text: modelData.value
                                 readOnly: modelData.source === "automatic"
-                                placeholderText: modelData.type === "date" ? "YYYY-MM-DDTHH:MM:SS+01:00"
-                                                 : (modelData.type === "images" ? "figures copied on Generate JSON" : "")
+                                placeholderText: modelData.type === "images" ? "figures copied on Generate JSON" : ""
                                 onEditingFinished: publish.setFieldValue(modelData.group, modelData.key, text)
+                            }
+
+                            // date (click opens a calendar)
+                            TextField {
+                                visible: modelData.type === "date"
+                                Layout.fillWidth: true
+                                text: modelData.value
+                                readOnly: true
+                                placeholderText: "Click to pick a date"
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: modelData.source !== "automatic"
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: calPopup.openFor(modelData.group, modelData.key, modelData.value)
+                                }
+                            }
+                            Button {
+                                visible: modelData.type === "date"
+                                text: "Calendar"
+                                enabled: modelData.source !== "automatic"
+                                onClicked: calPopup.openFor(modelData.group, modelData.key, modelData.value)
                             }
                             Button {
                                 visible: modelData.type === "image"
@@ -260,8 +363,20 @@ Pane {
                 currentIndex: 0
                 onActivated: publish.setCompression(levels[index])
             }
-            Button { text: "Generate JSON"; onClicked: publish.generateJson() }
-            Button { text: "Zip"; onClicked: publish.zipMeasurement() }
+            Button {
+                text: "Generate JSON"
+                enabled: publish.requiredComplete
+                ToolTip.visible: hovered && !publish.requiredComplete
+                ToolTip.text: "Fill all required (*) fields first"
+                onClicked: publish.generateJson()
+            }
+            Button {
+                text: "Zip"
+                enabled: publish.jsonReady
+                ToolTip.visible: hovered && !publish.jsonReady
+                ToolTip.text: "Generate the JSON first"
+                onClicked: publish.zipMeasurement()
+            }
         }
 
         // Upload bar

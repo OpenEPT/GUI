@@ -335,8 +335,24 @@ void PublishDatasetWnd::setFieldValue(const QString &group, const QString &key, 
     if(f == nullptr || f->value == value) return;
     f->value = value;
     markDirty();
+    emit readinessChanged();
     if(key == "sampling_rate") { recomputeDuration(); emit fieldsChanged(); }
     if(key == "acquisition_type") emit fieldsChanged();
+}
+
+bool PublishDatasetWnd::jsonReady() const
+{
+    return !dirty && QFile::exists(measurementDir + "/" + PUBLISH_METADATA_FILE);
+}
+
+bool PublishDatasetWnd::requiredComplete() const
+{
+    for(const publish_field_t &f : fields)
+    {
+        if(!groupApplies(f.group)) continue;
+        if(f.required && f.value.trimmed().isEmpty()) return false;
+    }
+    return true;
 }
 
 QVariantList PublishDatasetWnd::fieldList() const
@@ -385,6 +401,7 @@ void PublishDatasetWnd::markDirty()
         emit uploadEnabledChanged();
         setStatus("Data changed — old archive removed. Regenerate the zip before upload.", 0);
     }
+    emit readinessChanged();
 }
 
 void PublishDatasetWnd::setStatus(const QString &text, int percent)
@@ -392,7 +409,6 @@ void PublishDatasetWnd::setStatus(const QString &text, int percent)
     m_status = text;
     if(percent != -2) m_progress = percent;
     emit statusChanged();
-    QApplication::processEvents();
 }
 
 void PublishDatasetWnd::logLine(const QString &text)
@@ -401,7 +417,6 @@ void PublishDatasetWnd::logLine(const QString &text)
     m_status = text;
     emit logChanged();
     emit statusChanged();
-    QApplication::processEvents();
 }
 
 void PublishDatasetWnd::autofill()
@@ -805,15 +820,25 @@ QJsonObject PublishDatasetWnd::collectMetadata(bool *ok, QStringList *missingReq
 
 void PublishDatasetWnd::generateJson()
 {
+    QStringList missing;
+    for(const publish_field_t &f : fields)
+    {
+        if(!groupApplies(f.group)) continue;
+        if(f.required && f.value.trimmed().isEmpty())
+            missing.append(f.label + " (" + f.group + ")");
+    }
+    if(!missing.isEmpty())
+    {
+        setStatus("Fill the required fields before generating JSON.", 0);
+        logLine(QString("JSON not generated — %1 required field(s) empty.").arg(missing.size()));
+        emit message("Missing required fields",
+                     "Fill these required fields before generating the JSON:\n\n\342\200\242 " + missing.join("\n\342\200\242 "), true);
+        return;
+    }
+
     logLine("Generating metadata.json (collecting fields, copying figures)...");
     bool ok = false;
-    QStringList missing;
-    QJsonObject meta = collectMetadata(&ok, &missing);
-    if(!missing.isEmpty()) logLine(QString("Warning: %1 required field(s) empty.").arg(missing.size()));
-
-    if(!missing.isEmpty())
-        emit message("Missing required fields",
-                     "These required fields are empty (JSON generated anyway):\n\n" + missing.join("\n"), false);
+    QJsonObject meta = collectMetadata(&ok, nullptr);
 
     setStatus("Generating JSON: building file manifest (SHA-256)...", -1);
     cancelRequested = false;
@@ -833,16 +858,22 @@ void PublishDatasetWnd::generateJson()
     out.write(json);
     out.close();
 
-    logLine(QString("metadata.json written (%1 KB), manifest total %2 MB.")
+    dirty = false;
+    logLine(QString("metadata.json written (%1 KB), manifest total %2 MB. You can now create the zip.")
             .arg(json.size() / 1024.0, 0, 'f', 1).arg(total / (1024.0 * 1024.0), 0, 'f', 1));
     setStatus("metadata.json written.", 100);
+    emit readinessChanged();
     emit fieldsChanged();
     emit message("Generate JSON", "metadata.json written to the measurement directory.", false);
 }
 
 void PublishDatasetWnd::zipMeasurement()
 {
-    generateJson();
+    if(!jsonReady())
+    {
+        emit message("Zip", "Generate metadata.json first (and regenerate it after any change).", true);
+        return;
+    }
     if(!QFile::exists(measurementDir + "/" + PUBLISH_METADATA_FILE)) return;
 
     QFileInfo dirInfo(measurementDir);
@@ -1110,12 +1141,18 @@ void PublishDatasetWnd::onUploadInitFinished()
         connect(upWatchdog, &QTimer::timeout, this, [this](){
             if(currentReply == nullptr) { upWatchdog->stop(); return; }
             qint64 idle = QDateTime::currentMSecsSinceEpoch() - upLastProgressMs;
-            if(idle > 45000)
+            bool neverStarted = (upLastSent <= 0);
+            qint64 limit = neverStarted ? 45000 : 180000;
+            if(idle > 20000 && !neverStarted)
+                logLine(QString("Waiting on server to drain the upload... %1 MB sent, idle %2 s (server relaying to storage).")
+                        .arg(upLastSent / (1024 * 1024)).arg(idle / 1000));
+            if(idle > limit)
             {
                 upWatchdog->stop();
-                QString why = (upLastSent <= 0)
+                QString why = neverStarted
                     ? "the upload never started sending data — likely a proxy, firewall or antivirus blocking the HTTPS POST, or the network blocks large uploads"
-                    : "the transfer stalled mid-way";
+                    : QString("the transfer stalled at %1 MB with no progress for %2 s — the server stopped accepting data (connection dropped, proxy/antivirus interrupted the TLS stream, or the server-side relay timed out)")
+                        .arg(upLastSent / (1024 * 1024)).arg(idle / 1000);
                 logLine("Upload stalled: " + why);
                 if(currentReply) currentReply->abort();
             }
