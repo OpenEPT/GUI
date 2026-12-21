@@ -106,8 +106,8 @@ DataAnalyzer::DataAnalyzer(QWidget *parent, QString aWsDirPath) :
     qRegisterMetaType<QVector<QPair<QString, int>>>("QVector<QPair<QString, int>>");
     qRegisterMetaType<dataanalyzer_segment_stat_t>("dataanalyzer_segment_stat_t");
     qRegisterMetaType<QVector<dataanalyzer_point_marker_t>>("QVector<dataanalyzer_point_marker_t>");
-    qRegisterMetaType<QVector<int> >("QVector<QVector<double>>");
-    qRegisterMetaType<QVector<int> >("QVector<QPair<QString, int>>");
+    qRegisterMetaType<QVector<double>>("QVector<double>");
+    qRegisterMetaType<QVector<QVector<double>>>("QVector<QVector<double>>");
 
     mdiArea = new QMdiArea(this);
     mdiArea->setViewMode(QMdiArea::TabbedView);
