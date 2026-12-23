@@ -197,12 +197,14 @@ SOURCES += \
     clpdevice.cpp \
     clpcontainer.cpp \
     Processing/clpdataprocessing.cpp \
+    Processing/clpstreampacket.cpp \
     Windows/CLP/clpwnd.cpp
 
 HEADERS += \
     clpdevice.h \
     clpcontainer.h \
     Processing/clpdataprocessing.h \
+    Processing/clpstreampacket.h \
     Windows/CLP/clpwnd.h
 
 FORMS += \

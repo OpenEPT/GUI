@@ -4,35 +4,28 @@
 #include <QObject>
 #include <QUdpSocket>
 #include <QVector>
+#include <QElapsedTimer>
 
-#include "Processing/dataprocessing.h"   /* reuse dataprocessing_consumption_mode_t / dev_info_t */
+#include "Processing/dataprocessing.h"      /* dataprocessing_consumption_mode_t */
+#include "Processing/clpstreampacket.h"     /* the wire format */
 
-/*
- * CLP stream packet magic.
- *
- * The EPP firmware tagged its UDP sample packets with magic low-word 0xA5A5
- * (DRV_AIN_ADC_BUFFER_MARKER). The CLP uses a distinct magic so the two packet
- * types can never be confused on the same socket/port.
- */
-#define CLP_STREAM_MAGIC    0xA5C1u
-
-/*
- * CLP stream UDP packet layout (little-endian), forwarded by the ESP:
- *
- *   offset 0 : uint32  counter   (packet id)
- *   offset 4 : uint32  magic     (low 16 bits == CLP_STREAM_MAGIC; high 16 reserved)
- *   offset 8 : repeated { float voltage; float current; }  (8 bytes per sample)
- *
- * This differs from the EPP packet (int16 samples in two halves); CLP streams
- * float voltage/current pairs sourced from the INA234.
- */
+/* Receive statistics since the last reset: the stream health */
+typedef struct
+{
+    unsigned int    receivedPackets[CLP_STREAM_CHANNEL_COUNT];
+    unsigned int    receivedRecords[CLP_STREAM_CHANNEL_COUNT];
+    unsigned int    lostRecords[CLP_STREAM_CHANNEL_COUNT];      /* from index gaps */
+    unsigned int    latePackets;                                 /* started before the expected index: dropped */
+    unsigned int    rejectedPackets[CLP_STREAM_PARSE_COUNT];     /* by parse() status; [OK] stays 0 */
+    unsigned int    wrongPortPackets;                            /* valid, but not the channel its port carries */
+    unsigned int    legacyPackets;                               /* TRANSITION ONLY: today's packets accepted */
+}clp_stream_statistics_t;
 
 /**
- * @brief Dedicated data-processing class for CLP sample streams.
+ * @brief Receives the CLP stream and decodes it: the receive layer.
  *
- * Owns a QUdpSocket, validates the CLP magic on each datagram, decodes the
- * float voltage/current pairs and emits them (plus a cumulative consumption and
- * basic receive statistics) for the plots.
+ * Owns one QUdpSocket per channel (GUI thread), checks each datagram with CLPStreamPacket::parse(),
+ * places every record on the board's index timeline, and emits per channel.
  */
 class CLPDataProcessing : public QObject
 {
@@ -41,13 +34,16 @@ public:
     explicit CLPDataProcessing(QObject *parent = nullptr);
     ~CLPDataProcessing();
 
-    bool    start(quint16 port);                 /* bind the UDP socket */
-    void    stop();
-    void    setSamplingPeriod(double periodMs);  /* per-sample spacing on the time axis */
-    void    setNumberOfBuffersToCollect(int n);  /* packets accumulated before one plot update */
-    void    reset();
+    bool    start(quint16 rawPort, quint16 batteryStatePort);   /* bind one socket per channel */
+    void    stop();                              /* close both sockets */
+    void    setSamplingPeriod(double periodMs);  /* ms per index step; re-bases a paused timeline */
+    void    setNumberOfBuffersToCollect(int n);  /* packets per emit, counted per channel */
+    void    reset();                             /* new timeline; drops what is pending, closes the gate */
+    void    acquisitionStarted();                /* both sessions started: opens the gate */
+    void    acquisitionPaused();                 /* decodes what arrived, closes the gate, keeps the timeline */
 
 signals:
+    /* channel 0 */
     void    sigNewVoltageCurrentSamplesReceived(QVector<double> voltage, QVector<double> current,
                                                 QVector<double> voltageKeys, QVector<double> currentKeys);
     void    sigNewConsumptionDataReceived(QVector<double> consumption, QVector<double> keys,
@@ -55,29 +51,62 @@ signals:
     void    sigSamplesBufferReceiveStatistics(double dropRate, unsigned int dropPacketsNo,
                                               unsigned int fullPacketCounter, unsigned int lastPacketID,
                                               unsigned short ebp);
+    /* channel 1 */
+    void    sigNewBatteryStateReceived(QVector<double> soc, QVector<double> soh,
+                                       QVector<quint16> status, QVector<double> keys);
+    /* both channels, once per read */
+    void    sigStreamStatistics(clp_stream_statistics_t statistics);
 
 private slots:
-    void    onReadyRead();
+    void    onRawReadyRead();
+    void    onBatteryStateReadyRead();
 
 private:
-    QUdpSocket*     udpSocket;
-    double          samplingPeriodMs;
-    double          runningKeyMs;              /* continuous time axis (ms) */
-    double          cumulativeConsumptionMAh;  /* integral of current (mAh) */
+    void    readPending(QUdpSocket* socket, clp_stream_channel_t channel);             /* read loop, gate */
+    void    processDatagram(const QByteArray& datagram, clp_stream_channel_t channel); /* parse, port, track, decode */
+    bool    trackIndex(const clp_stream_packet_t& packet);          /* origin, gaps, late packets */
+    double  keyOf(quint32 index) const;                              /* index -> ms */
+    void    decodeRaw(const clp_stream_packet_t& packet);           /* channel 0 */
+    void    decodeBatteryState(const clp_stream_packet_t& packet);  /* channel 1 */
+    void    emitRaw();                                               /* the three channel-0 signals */
+    void    emitBatteryState();
+    void    drain(QUdpSocket* socket);                               /* read and drop what is pending */
+    void    clearRaw();
+    void    clearBatteryState();
 
-    unsigned int    receivedPacketCounter;
-    unsigned int    dropPacketsNo;
-    unsigned int    lastPacketID;
-    bool            firstPacketReceived;
+    QUdpSocket*             rawSocket;                          /* channel 0 */
+    QUdpSocket*             batteryStateSocket;                 /* channel 1 */
+    double                  samplingPeriodMs;
+    bool                    acquiring;                          /* the gate */
 
-    /* "Max number of packets": accumulate this many received packets before one
-     * plot update (1 = plot every packet). GUI-side only, like the EPP device. */
-    int             numberOfBuffersToCollect;
-    int             collectedBuffers;
-    QVector<double> accVoltage;
-    QVector<double> accCurrent;
-    QVector<double> accKeys;
-    QVector<double> accConsumption;
+    /* the index timeline */
+    bool                    hasOrigin;
+    quint32                 originIndex;                        /* index0, or where the period last changed */
+    double                  originKeyMs;                        /* key at originIndex: 0 after a reset */
+    quint32                 lastIndex;                          /* newest record index received */
+    bool                    rebasePending;                      /* period changed while paused: re-base on resume */
+    double                  rebaseKeyMs;                        /* key of lastIndex at the old period */
+    QElapsedTimer           pauseTimer;                         /* how long the pause lasts, on the PC's clock */
+    bool                    expectValid[CLP_STREAM_CHANNEL_COUNT];
+    quint32                 expectedIndex[CLP_STREAM_CHANNEL_COUNT];
+    clp_stream_statistics_t statistics;
+
+    /* TRANSITION ONLY: places today's packets on the timeline */
+    bool                    legacyValid;
+    quint32                 legacyCounter;                      /* counter of the last one */
+    quint32                 legacyNextIndex;                    /* index its successor gets */
+
+    double                  cumulativeConsumptionMAh;           /* computed here, from the current */
+    int                     numberOfBuffersToCollect;
+    int                     collectedBuffers[CLP_STREAM_CHANNEL_COUNT];
+    QVector<double>         accVoltage;                         /* channel 0 */
+    QVector<double>         accCurrent;
+    QVector<double>         accKeys;
+    QVector<double>         accConsumption;
+    QVector<double>         accSoc;                             /* channel 1 */
+    QVector<double>         accSoh;
+    QVector<quint16>        accStatus;
+    QVector<double>         accStateKeys;
 };
 
 #endif // CLPDATAPROCESSING_H

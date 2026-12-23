@@ -49,12 +49,14 @@ public:
     bool    setDiodeState(int diode, bool state);   /* device diode state set */
     bool    getDiodeState(int diode, bool* state);  /* device diode state get */
 
-    /* Samples stream (INA voltage/current over UDP, forwarded by the ESP).
-     * createStreamLink: bind the UDP receiver and "device stream create". */
-    bool    createStreamLink(QString ip, int* id);  /* device stream create */
-    bool    startAcquisition();                     /* device stream start  */
-    bool    stopAcquisition();                      /* device stream stop + reset time axis to 0 */
-    bool    pauseAcquisition();                     /* device stream stop, keep time axis */
+    /* Stream over UDP, forwarded by the ESP: two sessions, one port each.
+     * Raw samples (channel 0) on streamServiceBasePort + n, battery state (channel 1)
+     * on batteryStateStreamServiceBasePort + n.
+     * createStreamLink: bind both UDP receivers and "device stream create" one session per port. */
+    bool    createStreamLink(QString ip, int* id);  /* device stream create (x2); id = raw sid */
+    bool    startAcquisition();                     /* device stream start, both sessions */
+    bool    stopAcquisition();                      /* device stream stop, both + reset time axis to 0 */
+    bool    pauseAcquisition();                     /* device stream stop, both, keep time axis */
 
     bool    setSamplingPeriod(QString periodMs);    /* device stream period set */
     bool    setTransmissionPeriod(QString periodMs);/* device stream transmission set */
@@ -87,6 +89,9 @@ signals:
     void    sigNewSamplesBuffersProcessingStatistics(double dropRate, unsigned int dropPacketsNo,
                                                      unsigned int fullReceivedBuffersNo,
                                                      unsigned int lastBufferID, unsigned short ebp);
+    void    sigNewBatteryStateReceived(QVector<double> soc, QVector<double> soh,
+                                       QVector<quint16> status, QVector<double> keys);
+    void    sigStreamStatistics(clp_stream_statistics_t statistics);
 
 public slots:
     void    onControlLinkConnected();
@@ -100,6 +105,9 @@ public slots:
     void    onNewSamplesBuffersProcessingStatistics(double dropRate, unsigned int dropPacketsNo,
                                                     unsigned int fullReceivedBuffersNo,
                                                     unsigned int lastBufferID, unsigned short ebp);
+    void    onNewBatteryStateReceived(QVector<double> soc, QVector<double> soh,
+                                      QVector<quint16> status, QVector<double> keys);
+    void    onStreamStatistics(clp_stream_statistics_t statistics);
 
 private:
     ControlLink*            controlLink;
@@ -108,7 +116,8 @@ private:
     ApplicationParameters*  m_AppParams;
     unsigned int            deviceIDDynamic;
     QString                 streamInterfaceIp;
-    int                     streamID;
+    int                     streamID;               /* raw session (channel 0) */
+    int                     batteryStateStreamID;   /* battery-state session (channel 1) */
 };
 
 #endif // CLPDEVICE_H
