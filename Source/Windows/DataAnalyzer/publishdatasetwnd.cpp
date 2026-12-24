@@ -174,6 +174,15 @@ QString PublishDatasetWnd::savedToken() const
     return QSettings().value("publish/apiToken").toString();
 }
 
+QString PublishDatasetWnd::imageUrl(const QString &path) const
+{
+    QString p = path.trimmed();
+    if(p.isEmpty()) return QString();
+    if(p.startsWith("file://")) return p;
+    QString abs = QFileInfo(p).isAbsolute() ? p : (measurementDir + "/" + p);
+    return QUrl::fromLocalFile(abs).toString();
+}
+
 void PublishDatasetWnd::saveToken(const QString &token)
 {
     QSettings().setValue("publish/apiToken", token.trimmed());
@@ -252,8 +261,8 @@ void PublishDatasetWnd::buildFields()
     add("measurement", "energy_points_count", "Energy points count", "int", "automatic", false);
     add("measurement", "ambient_temperature", "Ambient temperature", "number", "automatic_or_user", false, QStringList(), "degC");
     add("measurement", "calibration_information", "Calibration information", "string", "automatic_or_user", false);
-    add("measurement", "setup_pictures", "Setup pictures", "images", "user", false);
     add("measurement", "setup_description", "Setup description", "text", "user", false);
+    add("measurement", "setup_pictures", "Setup pictures", "images", "user", false);
 
     add("measurement_summary", "average_current", "Average current", "number", "automatic", false, QStringList(), "A");
     add("measurement_summary", "minimum_current", "Minimum current", "number", "automatic", false, QStringList(), "A");

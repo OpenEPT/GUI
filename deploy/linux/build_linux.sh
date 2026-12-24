@@ -124,6 +124,8 @@ info "Checking deployed Qt runtime"
 [ -d "${APPDIR}/usr/lib" ] || fail "linuxdeployqt did not create usr/lib."
 [ -d "${APPDIR}/usr/plugins" ] || fail "linuxdeployqt did not create usr/plugins."
 [ -f "${APPDIR}/usr/plugins/platforms/libqxcb.so" ] || fail "Qt XCB platform plugin was not deployed."
+[ -d "${APPDIR}/usr/qml/QtQuick/Controls.2/Material" ] || fail "QML modules (QtQuick Controls 2 / Material) were not deployed — the Publish window needs them. Ensure qml-module-qtquick-controls2 / -dialogs are installed and -qmldir points to the QML sources."
+[ -d "${APPDIR}/usr/qml/QtQuick/Dialogs" ] || fail "QML module QtQuick.Dialogs was not deployed (install qml-module-qtquick-dialogs)."
 
 info "Creating Debian package"
 
@@ -138,6 +140,9 @@ cp "${APPDIR}/usr/bin/openept" "${DEBDIR}/usr/lib/openept/OpenEPT"
 chmod +x "${DEBDIR}/usr/lib/openept/OpenEPT"
 cp -a "${APPDIR}/usr/lib" "${DEBDIR}/usr/lib/openept/"
 cp -a "${APPDIR}/usr/plugins" "${DEBDIR}/usr/lib/openept/"
+if [ -d "${APPDIR}/usr/qml" ]; then
+    cp -a "${APPDIR}/usr/qml" "${DEBDIR}/usr/lib/openept/"
+fi
 if [ -d "${APPDIR}/usr/translations" ]; then
     cp -a "${APPDIR}/usr/translations" "${DEBDIR}/usr/lib/openept/"
 fi
@@ -153,6 +158,8 @@ APP_DIR="/usr/lib/openept"
 export LD_LIBRARY_PATH="$APP_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export QT_PLUGIN_PATH="$APP_DIR/plugins"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$APP_DIR/plugins/platforms"
+export QML2_IMPORT_PATH="$APP_DIR/qml"
+export QML_IMPORT_PATH="$APP_DIR/qml"
 
 exec "$APP_DIR/OpenEPT" "$@"
 LAUNCHER

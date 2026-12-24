@@ -97,6 +97,7 @@ public:
     Q_INVOKABLE void    cancelOp();
     Q_INVOKABLE void    setCompression(int level) { compressionLevel = level; }
     Q_INVOKABLE QString savedToken() const;
+    Q_INVOKABLE QString imageUrl(const QString &path) const;
     Q_INVOKABLE void    saveToken(const QString &token);
     Q_INVOKABLE void    clearToken();
     Q_INVOKABLE QStringList cycleList() const { return m_allCycles; }

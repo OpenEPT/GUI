@@ -41,6 +41,15 @@ Pane {
         root.expanded = Object.assign({}, e);
     }
 
+    function removeImage(g, k, idx) {
+        var list = ("" + publish.fieldValue(g, k)).split(",").map(function(s){ return s.trim() }).filter(function(s){ return s.length > 0 });
+        if (idx >= 0 && idx < list.length) {
+            list.splice(idx, 1);
+            publish.setFieldValue(g, k, list.join(", "));
+            rebuild();
+        }
+    }
+
     Component.onCompleted: rebuild()
 
     Connections {
@@ -84,6 +93,38 @@ Pane {
             publish.setFieldValue(tGroup, tKey, joined);
             rebuild();
         }
+    }
+
+    // Dedicated large editor for multi-line "text" fields (e.g. Setup description)
+    Dialog {
+        id: descDlg
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(root.width * 0.85, 760)
+        height: Math.min(root.height * 0.85, 560)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        property string tGroup
+        property string tKey
+        function openFor(g, k, label, val) {
+            tGroup = g; tKey = k
+            title = "Edit " + label
+            descDlgArea.text = val
+            open()
+            descDlgArea.forceActiveFocus()
+        }
+        contentItem: ScrollView {
+            clip: true
+            background: Rectangle { border.color: "#d8dde3"; radius: 4; color: "#ffffff" }
+            TextArea {
+                id: descDlgArea
+                textFormat: TextEdit.PlainText
+                wrapMode: TextArea.Wrap
+                selectByMouse: true
+                persistentSelection: true
+                placeholderText: "Type the description here — line breaks are kept exactly as typed."
+            }
+        }
+        onAccepted: { publish.setFieldValue(tGroup, tKey, descDlgArea.text); root.rebuild() }
     }
 
     Popup {
@@ -271,17 +312,18 @@ Pane {
                             Label {
                                 text: modelData.label + (modelData.required ? " *" : "")
                                 Layout.preferredWidth: 230
+                                Layout.alignment: (modelData.type === "text" || modelData.type === "image" || modelData.type === "images") ? Qt.AlignTop : Qt.AlignVCenter
+                                topPadding: (modelData.type === "text" || modelData.type === "image" || modelData.type === "images") ? 6 : 0
                                 wrapMode: Text.WordWrap
                                 color: "#5b6572"
                             }
 
-                            // string / number / int / array / image / images
+                            // string / number / int / array
                             TextField {
-                                visible: ["string","number","int","array","image","images"].indexOf(modelData.type) >= 0
+                                visible: ["string","number","int","array"].indexOf(modelData.type) >= 0
                                 Layout.fillWidth: true
                                 text: modelData.value
                                 readOnly: modelData.source === "automatic"
-                                placeholderText: modelData.type === "images" ? "figures copied on Generate JSON" : ""
                                 onEditingFinished: publish.setFieldValue(modelData.group, modelData.key, text)
                             }
 
@@ -305,15 +347,71 @@ Pane {
                                 enabled: modelData.source !== "automatic"
                                 onClicked: calPopup.openFor(modelData.group, modelData.key, modelData.value)
                             }
-                            AppButton {
-                                visible: modelData.type === "image"
-                                text: "Browse..."
-                                onClicked: { imgDlg.tGroup = modelData.group; imgDlg.tKey = modelData.key; imgDlg.tMulti = false; imgDlg.open() }
-                            }
-                            AppButton {
-                                visible: modelData.type === "images"
-                                text: "Add..."
-                                onClicked: { imgDlg.tGroup = modelData.group; imgDlg.tKey = modelData.key; imgDlg.tMulti = true; imgDlg.open() }
+
+                            // image / images — thumbnail gallery with an Add button below
+                            ColumnLayout {
+                                id: imgField
+                                visible: modelData.type === "image" || modelData.type === "images"
+                                Layout.fillWidth: true
+                                spacing: 4
+                                property string fgroup: modelData.group
+                                property string fkey: modelData.key
+                                property bool multi: modelData.type === "images"
+
+                                ScrollView {
+                                    id: galScroll
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 96
+                                    clip: true
+                                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                                    background: Rectangle { border.color: "#d8dde3"; radius: 4; color: "#ffffff" }
+                                    Flow {
+                                        width: galScroll.availableWidth
+                                        spacing: 6
+                                        padding: 6
+                                        Label {
+                                            visible: imgField.pics.length === 0
+                                            width: galScroll.availableWidth - 12
+                                            color: "#9aa4b0"
+                                            wrapMode: Text.WordWrap
+                                            text: imgField.multi ? "No pictures added yet — click Add pictures…"
+                                                                 : "No picture chosen — click Choose picture…"
+                                        }
+                                        Repeater {
+                                            model: imgField.pics
+                                            delegate: Rectangle {
+                                                width: 76; height: 76; radius: 4
+                                                color: "#f6f4f1"; border.color: "#d8dde3"
+                                                Image {
+                                                    anchors.fill: parent; anchors.margins: 2
+                                                    source: publish.imageUrl(modelData)
+                                                    fillMode: Image.PreserveAspectCrop
+                                                    asynchronous: true; cache: true; clip: true
+                                                }
+                                                Rectangle {
+                                                    anchors.top: parent.top; anchors.right: parent.right
+                                                    width: 18; height: 18; radius: 9
+                                                    color: "#c0392b"
+                                                    Label { anchors.centerIn: parent; text: "✕"; color: "#ffffff"; font.pixelSize: 11 }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        onClicked: root.removeImage(imgField.fgroup, imgField.fkey, index)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Item { Layout.fillWidth: true }
+                                    AppButton {
+                                        text: imgField.multi ? "Add pictures…" : "Choose picture…"
+                                        onClicked: { imgDlg.tGroup = imgField.fgroup; imgDlg.tKey = imgField.fkey; imgDlg.tMulti = imgField.multi; imgDlg.open() }
+                                    }
+                                }
+
+                                property var pics: ("" + modelData.value).split(",").map(function(s){ return s.trim() }).filter(function(s){ return s.length > 0 })
                             }
 
                             // enum
@@ -336,14 +434,34 @@ Pane {
                                 onActivated: publish.setFieldValue(modelData.group, modelData.key, currentText)
                             }
 
-                            // text
-                            TextArea {
+                            // text (fixed box; Expand opens a dedicated editor window)
+                            ColumnLayout {
                                 visible: modelData.type === "text"
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 56
-                                text: modelData.value
-                                wrapMode: TextArea.Wrap
-                                onTextChanged: publish.setFieldValue(modelData.group, modelData.key, text)
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Item { Layout.fillWidth: true }
+                                    AppButton {
+                                        text: "Expand ⤢"
+                                        onClicked: descDlg.openFor(modelData.group, modelData.key, modelData.label, modelData.value)
+                                    }
+                                }
+                                ScrollView {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 100
+                                    clip: true
+                                    background: Rectangle { border.color: "#d8dde3"; radius: 4; color: "#ffffff" }
+                                    TextArea {
+                                        text: modelData.value
+                                        textFormat: TextEdit.PlainText
+                                        wrapMode: TextArea.Wrap
+                                        selectByMouse: true
+                                        persistentSelection: true
+                                        placeholderText: "Describe the measurement setup… (or click Expand for a larger editor)"
+                                        onTextChanged: publish.setFieldValue(modelData.group, modelData.key, text)
+                                    }
+                                }
                             }
 
                             // cycles (detected multicycle cycles with per-cycle upload checkboxes)
@@ -394,6 +512,15 @@ Pane {
                     }
                 }
             }
+        }
+
+        // separator between the form and the upload controls
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            Layout.topMargin: 4
+            Layout.bottomMargin: 2
+            color: "#d8d2ca"
         }
 
         // Upload bar
