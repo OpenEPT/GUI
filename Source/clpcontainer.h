@@ -69,6 +69,8 @@ public slots:
                                                      QVector<double> voltageKeys, QVector<double> currentKeys);
     void    onDeviceNewConsumptionDataReceived(QVector<double> consumption, QVector<double> keys,
                                                dataprocessing_consumption_mode_t mode);
+    void    onDeviceNewBatteryStateReceived(QVector<double> soc, QVector<double> soh,
+                                            QVector<quint16> status, QVector<double> keys);
     void    onDeviceNewSamplesBuffersProcessingStatistics(double dropRate, unsigned int dropPacketsNo,
                                                           unsigned int fullReceivedBuffersNo,
                                                           unsigned int lastBufferID, unsigned short ebp);
