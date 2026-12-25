@@ -9,6 +9,7 @@ CLPDevice::CLPDevice(QObject *parent, ApplicationParameters* params, unsigned in
     m_AppParams       = params;
     clpDataProcessing = new CLPDataProcessing(this);
     streamID          = -1;
+    batteryStateStreamID = -1;
 }
 
 CLPDevice::~CLPDevice()
@@ -108,13 +109,14 @@ bool CLPDevice::createStreamLink(QString ip, int* id)
 {
     if(controlLink == NULL) return false;
 
-    quint16 port = m_AppParams->getParamValue("streamServiceBasePort").toUShort() + deviceIDDynamic;
+    quint16 rawPort   = m_AppParams->getParamValue("streamServiceBasePort").toUShort() + deviceIDDynamic;
+    quint16 statePort = m_AppParams->getParamValue("batteryStateStreamServiceBasePort").toUShort() + deviceIDDynamic;
     streamInterfaceIp = ip;
 
-    /* (re)bind the UDP receiver for this stream */
+    /* (re)bind the UDP receivers for this stream */
     clpDataProcessing->stop();
     clpDataProcessing->reset();
-    if(!clpDataProcessing->start(port)) return false;
+    if(!clpDataProcessing->start(rawPort, statePort)) return false;
 
     connect(clpDataProcessing, SIGNAL(sigNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)),
             this, SLOT(onNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)), Qt::UniqueConnection);
@@ -122,14 +124,37 @@ bool CLPDevice::createStreamLink(QString ip, int* id)
             this, SLOT(onNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)), Qt::UniqueConnection);
     connect(clpDataProcessing, SIGNAL(sigSamplesBufferReceiveStatistics(double,uint,uint,uint,unsigned short)),
             this, SLOT(onNewSamplesBuffersProcessingStatistics(double,uint,uint,uint,unsigned short)), Qt::UniqueConnection);
+    connect(clpDataProcessing, SIGNAL(sigNewBatteryStateReceived(QVector<double>,QVector<double>,QVector<quint16>,QVector<double>)),
+            this, SLOT(onNewBatteryStateReceived(QVector<double>,QVector<double>,QVector<quint16>,QVector<double>)), Qt::UniqueConnection);
+    connect(clpDataProcessing, SIGNAL(sigStreamStatistics(clp_stream_statistics_t)),
+            this, SLOT(onStreamStatistics(clp_stream_statistics_t)), Qt::UniqueConnection);
+
+    /* One session per port, raw first */
+    streamID             = -1;
+    batteryStateStreamID = -1;
 
     QString response;
-    QString command = "device stream create -ip=" + ip + " -port=" + QString::number(port);
-    if(!controlLink->executeCommand(command, &response, 3000)) return false;
+    QString command = "device stream create -ip=" + ip + " -port=" + QString::number(rawPort);
+    bool ok = controlLink->executeCommand(command, &response, 3000);
+    if(ok) streamID = response.trimmed().toInt(&ok);    /* the reply is the sid */
 
-    streamID = response.toInt();
+    if(ok)
+    {
+        command = "device stream create -ip=" + ip + " -port=" + QString::number(statePort);
+        ok = controlLink->executeCommand(command, &response, 3000);
+        if(ok) batteryStateStreamID = response.trimmed().toInt(&ok);
+    }
+
+    if(!ok)
+    {
+        clpDataProcessing->stop();      /* release both ports */
+        streamID             = -1;
+        batteryStateStreamID = -1;
+        return false;
+    }
+
     if(id != NULL) *id = streamID;
-    m_params->setParamValue("streamLinkPort", QString::number(port));
+    m_params->setParamValue("streamLinkPort", QString::number(rawPort));
     m_params->setParamValue("streamId",       QString::number(streamID));
     return true;
 }
@@ -338,32 +363,53 @@ bool CLPDevice::storeConfiguration()
 
 bool CLPDevice::startAcquisition()
 {
-    if(controlLink == NULL || streamID < 0) return false;
+    if(controlLink == NULL || streamID < 0 || batteryStateStreamID < 0) return false;
     QString response;
-    QString command = QString("device stream start -sid=%1 -adc=0").arg(streamID);
-    return controlLink->executeCommand(command, &response, 3000);
+
+    /* Raw samples on one session, battery state on the other */
+    QString command = QString("device stream start -sid=%1 -ch=1 -adc=0").arg(streamID);
+    if(!controlLink->executeCommand(command, &response, 3000)) return false;
+
+    command = QString("device stream start -sid=%1 -ch=2 -adc=0").arg(batteryStateStreamID);
+    if(!controlLink->executeCommand(command, &response, 3000))
+    {
+        command = QString("device stream stop -sid=%1").arg(streamID);
+        controlLink->executeCommand(command, &response, 3000);
+        return false;
+    }
+
+    clpDataProcessing->acquisitionStarted();
+    return true;
 }
 
 bool CLPDevice::stopAcquisition()
 {
-    if(controlLink == NULL || streamID < 0) return false;
+    if(controlLink == NULL || streamID < 0 || batteryStateStreamID < 0) return false;
     QString response;
     QString command = QString("device stream stop -sid=%1").arg(streamID);
-    if(!controlLink->executeCommand(command, &response, 3000)) return false;
+    bool rawOk = controlLink->executeCommand(command, &response, 3000);
+    command = QString("device stream stop -sid=%1").arg(batteryStateStreamID);
+    bool stateOk = controlLink->executeCommand(command, &response, 3000);
 
     /* Stop resets the time axis so the next acquisition starts at key 0 (EPP behavior). */
     clpDataProcessing->reset();
-    return true;
+    return rawOk && stateOk;
 }
 
 bool CLPDevice::pauseAcquisition()
 {
-    /* Pause stops the device stream but keeps the time axis, so resuming with
+    /* Pause stops both sessions but keeps the time axis, so resuming with
      * Start continues from where it left off (unlike Stop). */
-    if(controlLink == NULL || streamID < 0) return false;
+    if(controlLink == NULL || streamID < 0 || batteryStateStreamID < 0) return false;
     QString response;
     QString command = QString("device stream stop -sid=%1").arg(streamID);
-    return controlLink->executeCommand(command, &response, 3000);
+    bool rawOk = controlLink->executeCommand(command, &response, 3000);
+    command = QString("device stream stop -sid=%1").arg(batteryStateStreamID);
+    bool stateOk = controlLink->executeCommand(command, &response, 3000);
+
+    clpDataProcessing->acquisitionPaused();
+
+    return rawOk && stateOk;
 }
 
 void CLPDevice::onNewVoltageCurrentSamplesReceived(QVector<double> voltage, QVector<double> current,
@@ -383,6 +429,17 @@ void CLPDevice::onNewSamplesBuffersProcessingStatistics(double dropRate, unsigne
                                                         unsigned int lastBufferID, unsigned short ebp)
 {
     emit sigNewSamplesBuffersProcessingStatistics(dropRate, dropPacketsNo, fullReceivedBuffersNo, lastBufferID, ebp);
+}
+
+void CLPDevice::onNewBatteryStateReceived(QVector<double> soc, QVector<double> soh,
+                                          QVector<quint16> status, QVector<double> keys)
+{
+    emit sigNewBatteryStateReceived(soc, soh, status, keys);
+}
+
+void CLPDevice::onStreamStatistics(clp_stream_statistics_t statistics)
+{
+    emit sigStreamStatistics(statistics);
 }
 
 void CLPDevice::onControlLinkConnected()

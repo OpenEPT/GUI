@@ -98,6 +98,29 @@ QList<Params::Param> defaultParams()
         },
         {
             {
+                "batteryStateStreamServiceBasePort",
+                "Battery State Stream Base Port",
+                "Base UDP port of the CLP battery-state stream; each board uses base + its number.",
+                "",
+                ServicesConfig,
+                StreamService,
+                Params::Access::ReadWrite,
+                Params::Storage::LoadSave,
+                Params::Target::Application,
+                7000,
+                0,
+                65535,
+                {},
+                true,
+                0
+            },
+            7000,
+            true,
+            {},
+            {}
+        },
+        {
+            {
                 "statusServiceBasePort",
                 "Status Service Base Port",
                 "Base TCP/UDP port used for status services.",
