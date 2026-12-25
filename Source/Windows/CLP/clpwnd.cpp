@@ -11,7 +11,7 @@
 /*TODO: Declare this in config file*/
 #define PLOT_MINIMUM_SIZE_WIDTH     200
 #define PLOT_MINIMUM_SIZE_HEIGHT    100
-#define PLOTS_LAYOUT_SETTINGS_KEY   "CLPWnd/plotsLayout"
+#define PLOTS_LAYOUT_SETTINGS_KEY   "CLPWnd/plotsLayout2x2"   /* new key: a saved 3-plot layout would misplace the SoC dock */
 
 /* Live display window: how much of the most recent data is kept on screen while
  * tracking (same mechanism as EPP's Plot::trackWindowMs). This is NOT "Max Num
@@ -100,7 +100,7 @@ CLPWnd::CLPWnd(QWidget *parent) :
     currentChart->scatterAddGraph();
 
 
-    consumptionChart         = new Plot(PLOT_MINIMUM_SIZE_WIDTH, PLOT_MINIMUM_SIZE_HEIGHT);
+    consumptionChart         = new Plot(PLOT_MINIMUM_SIZE_WIDTH/2, PLOT_MINIMUM_SIZE_HEIGHT);
     consumptionChart->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     consumptionChart->setTitle("Consumption");
     consumptionChart->setYLabel("[mAh]");
@@ -108,11 +108,21 @@ CLPWnd::CLPWnd(QWidget *parent) :
 
     consumptionChart->scatterAddGraph();
 
+    /* Battery state of charge, from the battery-state channel */
+    socChart                 = new Plot(PLOT_MINIMUM_SIZE_WIDTH/2, PLOT_MINIMUM_SIZE_HEIGHT);
+    socChart->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    socChart->setTitle("State of Charge");
+    socChart->setYLabel("[%]");
+    socChart->setXLabel("[ms]");
+
+    socChart->scatterAddGraph();
+
     /* Live display window width (N last samples shown), independent of
      * "Max Num of Packets". Same tracking-window mechanism as the EPP device. */
     voltageChart->setTrackingWindow(CLP_PLOT_WINDOW_MS);
     currentChart->setTrackingWindow(CLP_PLOT_WINDOW_MS);
     consumptionChart->setTrackingWindow(CLP_PLOT_WINDOW_MS);
+    socChart->setTrackingWindow(CLP_PLOT_WINDOW_MS);
 
     ui->maxNumOfPacketsLine->setText(QString::number(1));      /* default: 1 packet per plot update */
     ui->statisticsPacketCounterLabe2->setText(QString::number(0));
@@ -526,6 +536,7 @@ void CLPWnd::onStopAcquisiton()
     voltageChart->clear();
     currentChart->clear();
     consumptionChart->clear();
+    socChart->clear();
     emit sigStopAcquisition();
 }
 
@@ -614,11 +625,16 @@ void CLPWnd::createPlotsArea()
     voltageDock     = createPlotDock("Voltage", voltageChart);
     currentDock     = createPlotDock("Current", currentChart);
     consumptionDock = createPlotDock("Consumption", consumptionChart);
+    socDock         = createPlotDock("State of Charge", socChart);
 
+    /* 2 x 2 grid, all the same size: voltage | current on top, consumption | SoC below */
     plotsArea->addDockWidget(Qt::TopDockWidgetArea, voltageDock);
     plotsArea->splitDockWidget(voltageDock, currentDock, Qt::Horizontal);
     plotsArea->addDockWidget(Qt::BottomDockWidgetArea, consumptionDock);
+    plotsArea->splitDockWidget(consumptionDock, socDock, Qt::Horizontal);
     plotsArea->resizeDocks(QList<QDockWidget*>() << voltageDock << consumptionDock, QList<int>() << 1 << 1, Qt::Vertical);
+    plotsArea->resizeDocks(QList<QDockWidget*>() << voltageDock << currentDock, QList<int>() << 1 << 1, Qt::Horizontal);
+    plotsArea->resizeDocks(QList<QDockWidget*>() << consumptionDock << socDock, QList<int>() << 1 << 1, Qt::Horizontal);
 
     plotsDefaultLayout = plotsArea->saveState();
 
@@ -647,6 +663,7 @@ void CLPWnd::createPlotsArea()
     connect(voltageChart, SIGNAL(sigXRangeChanged(QCPRange)), this, SLOT(onPlotXRangeChanged(QCPRange)));
     connect(currentChart, SIGNAL(sigXRangeChanged(QCPRange)), this, SLOT(onPlotXRangeChanged(QCPRange)));
     connect(consumptionChart, SIGNAL(sigXRangeChanged(QCPRange)), this, SLOT(onPlotXRangeChanged(QCPRange)));
+    connect(socChart, SIGNAL(sigXRangeChanged(QCPRange)), this, SLOT(onPlotXRangeChanged(QCPRange)));
 
     restorePlotsLayout();
 }
@@ -661,9 +678,9 @@ PlotDockWidget* CLPWnd::createPlotDock(QString aTitle, Plot* plot)
 
 void CLPWnd::onPlotDockMaximizeToggled(PlotDockWidget* dock, bool maximized)
 {
-    PlotDockWidget *docks[3] = {voltageDock, currentDock, consumptionDock};
+    PlotDockWidget *docks[CLP_PLOT_COUNT] = {voltageDock, currentDock, consumptionDock, socDock};
 
-    for(int i = 0; i < 3; i++)
+    for(int i = 0; i < CLP_PLOT_COUNT; i++)
     {
         if(docks[i] == dock) continue;
 
@@ -686,9 +703,9 @@ void CLPWnd::onPlotDockMaximizeToggled(PlotDockWidget* dock, bool maximized)
 void CLPWnd::onPlotXRangeChanged(QCPRange range)
 {
     Plot *source = qobject_cast<Plot*>(sender());
-    Plot *plots[3] = {voltageChart, currentChart, consumptionChart};
+    Plot *plots[CLP_PLOT_COUNT] = {voltageChart, currentChart, consumptionChart, socChart};
 
-    for(int i = 0; i < 3; i++)
+    for(int i = 0; i < CLP_PLOT_COUNT; i++)
     {
         if(plots[i] == source) continue;
         plots[i]->setXRangeSynced(range);
@@ -710,9 +727,9 @@ void CLPWnd::onPlotsAreaContextMenu(const QPoint& pos)
 
 void CLPWnd::onPlotsLayoutReset()
 {
-    PlotDockWidget *docks[3] = {voltageDock, currentDock, consumptionDock};
+    PlotDockWidget *docks[CLP_PLOT_COUNT] = {voltageDock, currentDock, consumptionDock, socDock};
 
-    for(int i = 0; i < 3; i++)
+    for(int i = 0; i < CLP_PLOT_COUNT; i++)
     {
         docks[i]->setMaximized(false);
         docks[i]->setFloating(false);
@@ -726,6 +743,7 @@ void CLPWnd::onWindowTitleChanged(const QString& title)
     voltageDock->setDeviceName(title);
     currentDock->setDeviceName(title);
     consumptionDock->setDeviceName(title);
+    socDock->setDeviceName(title);
 }
 
 void CLPWnd::savePlotsLayout()
@@ -1284,6 +1302,12 @@ bool CLPWnd::plotConsumptionValues(QVector<double> values, QVector<double> keys)
     return true;
 }
 
+bool CLPWnd::plotSocValues(QVector<double> values, QVector<double> keys)
+{
+    socChart->appendData(values, keys);
+    return true;
+}
+
 bool CLPWnd::plotConsumptionEBP(QVector<double> values, QVector<double> keys)
 {
     if(values.size() > 0)
@@ -1298,6 +1322,7 @@ bool CLPWnd::plotConsumptionEBPWithName(double value, double key, QString name)
     consumptionChart->scatterAddDataWithName(value, key, name);
     currentChart->scatterAddDataWithName(value, key, name);
     voltageChart->scatterAddDataWithName(value, key, name);
+    socChart->scatterAddDataWithName(value, key, name);
     return true;
 }
 

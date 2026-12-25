@@ -589,13 +589,24 @@ void        Plot::appendData(QVector<double> data, QVector<double> keys)
     yData.append(data);
     plotXData.append(keys);
     plotYData.append(data);
-    if((plotXData.last() > trackWindowMs) && (plotXData.size() > data.size()))
+    /* Slide by time, not by count: a sparse series (one point per window or less)
+     * would otherwise be cut down to a single point, which draws nothing */
+    if(plotXData.last() > trackWindowMs)
     {
-        plotXData.remove(0,data.size());
-        plotYData.remove(0,data.size());
-        if(replotActive)
+        double  minKey  = plotXData.last() - trackWindowMs;
+        int     drop    = 0;
+        while((drop < plotXData.size() - 2) && (plotXData[drop] < minKey))
         {
-            trimMarkers(plotXData.first());
+            drop++;
+        }
+        if(drop > 0)
+        {
+            plotXData.remove(0, drop);
+            plotYData.remove(0, drop);
+            if(replotActive)
+            {
+                trimMarkers(plotXData.first());
+            }
         }
     }
     if(replotActive)

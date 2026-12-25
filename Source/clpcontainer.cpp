@@ -65,6 +65,8 @@ CLPContainer::CLPContainer(QObject *parent,
                 this, SLOT(onDeviceNewVoltageCurrentSamplesReceived(QVector<double>,QVector<double>,QVector<double>,QVector<double>)));
         connect(device, SIGNAL(sigNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)),
                 this, SLOT(onDeviceNewConsumptionDataReceived(QVector<double>,QVector<double>,dataprocessing_consumption_mode_t)));
+        connect(device, SIGNAL(sigNewBatteryStateReceived(QVector<double>,QVector<double>,QVector<quint16>,QVector<double>)),
+                this, SLOT(onDeviceNewBatteryStateReceived(QVector<double>,QVector<double>,QVector<quint16>,QVector<double>)));
         connect(device, SIGNAL(sigNewSamplesBuffersProcessingStatistics(double,uint,uint,uint,unsigned short)),
                 this, SLOT(onDeviceNewSamplesBuffersProcessingStatistics(double,uint,uint,uint,unsigned short)));
     }
@@ -362,6 +364,15 @@ void CLPContainer::onDeviceNewConsumptionDataReceived(QVector<double> consumptio
 {
     Q_UNUSED(mode);
     if(deviceWnd != nullptr) deviceWnd->plotConsumptionValues(consumption, keys);
+}
+
+void CLPContainer::onDeviceNewBatteryStateReceived(QVector<double> soc, QVector<double> soh,
+                                                   QVector<quint16> status, QVector<double> keys)
+{
+    /* SoC is plotted; SoH and status have no view yet */
+    Q_UNUSED(soh);
+    Q_UNUSED(status);
+    if(deviceWnd != nullptr) deviceWnd->plotSocValues(soc, keys);
 }
 
 void CLPContainer::onDeviceNewSamplesBuffersProcessingStatistics(double dropRate, unsigned int dropPacketsNo,

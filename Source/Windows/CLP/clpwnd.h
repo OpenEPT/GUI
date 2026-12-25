@@ -20,6 +20,7 @@
 
 #define     DEVICEWND_DEFAULT_MAX_NUMBER_OF_BUFFERS 100
 #define     DEVICEWND_DEFAULT_MAX_NUMBER_OF_SAMPLES 250
+#define     CLP_PLOT_COUNT                          4       /* voltage, current, consumption, SoC: a 2 x 2 grid */
 
 #include "Windows/Device/devicewnd.h"
 
@@ -105,6 +106,7 @@ public:
     void            enableVoltageAveragePlot(bool enable);
     bool            plotCurrentValues(QVector<double> values, QVector<double> keys);
     bool            plotConsumptionValues(QVector<double> values, QVector<double> keys);
+    bool            plotSocValues(QVector<double> values, QVector<double> keys);
     bool            plotConsumptionEBP(QVector<double> values, QVector<double> keys);
     bool            plotConsumptionEBPWithName(double value, double key, QString name);
     bool            showStatistic(device_stat_info statInfo);
@@ -280,6 +282,7 @@ private:
     Plot                        *voltageChart;
     Plot                        *currentChart;
     Plot                        *consumptionChart;
+    Plot                        *socChart;          /* battery state of charge, % */
 
     QMainWindow                 *plotsArea;
 
@@ -289,8 +292,9 @@ private:
     PlotDockWidget              *voltageDock;
     PlotDockWidget              *currentDock;
     PlotDockWidget              *consumptionDock;
+    PlotDockWidget              *socDock;
     QByteArray                  plotsDefaultLayout;
-    bool                        plotsDockVisibleBeforeMaximize[3];
+    bool                        plotsDockVisibleBeforeMaximize[CLP_PLOT_COUNT];
 
     QStringList*                adcOptions;
     QStringList*                sampleTimeOptions;
