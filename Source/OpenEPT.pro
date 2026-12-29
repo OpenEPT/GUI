@@ -209,3 +209,15 @@ HEADERS += \
 
 FORMS += \
     Windows/CLP/clpwnd.ui
+
+# ---- Simulator section (BSS submodule in Source/Simulator) ----
+# The simulator brings its own file list (Simulator/simulator.pri); the GUI adds
+# only the Simulator menu. Build without it: qmake CONFIG+=no_simulator
+!no_simulator {
+    !exists($$PWD/Simulator/simulator.pri) {
+        error("Simulator submodule missing: run  git submodule update --init Source/Simulator  (or build with CONFIG+=no_simulator)")
+    }
+    include(Simulator/simulator.pri)
+    SOURCES += Windows/SimulatorSection/SimulatorSection.cpp
+    HEADERS += Windows/SimulatorSection/SimulatorSection.h
+}

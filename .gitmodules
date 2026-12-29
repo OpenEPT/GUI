@@ -1,0 +1,3 @@
+[submodule "Source/Simulator"]
+	path = Source/Simulator
+	url = https://github.com/OpenEPT/BSS

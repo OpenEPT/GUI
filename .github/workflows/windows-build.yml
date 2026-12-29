@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Determine version
         id: version
@@ -53,7 +55,7 @@ jobs:
         run: |
           mkdir build
           cd build
-          qmake ..\Source\OpenEPT.pro CONFIG+=release APP_VERSION=${{ steps.version.outputs.version }}
+          qmake ..\Source\OpenEPT.pro CONFIG+=release CONFIG+=no_simulator APP_VERSION=${{ steps.version.outputs.version }}
           nmake
 
       - name: Deploy Qt runtime
